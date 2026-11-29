@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from api.schemas import (
+    ApiDocsRagRequest,
     ApiDocsStreamRequest,
     ClarificationStartRequest,
     MessageRequest,
@@ -156,6 +157,16 @@ async def sync_summary_from_conversation(payload: SyncSummaryRequest) -> dict[st
     except ValueError as exc:
         raise HTTPException(status_code=502, detail=f"回填结果解析失败：{exc}") from exc
     return {"requirements_summary": updated}
+
+
+@router.post("/retrieve-api-docs-rag")
+async def retrieve_api_docs_rag(payload: ApiDocsRagRequest) -> dict[str, Any]:
+    """按 PRD 与对话历史检索相关规范和历史接口示例（词法粗筛 + LLM 精排）。"""
+    hits = await document_service.retrieve_api_docs_rag_hits(
+        prd_content=payload.prd_content,
+        conversation_history=[message.model_dump() for message in payload.conversation_history],
+    )
+    return {"hits": hits}
 
 
 @router.post("/summary")

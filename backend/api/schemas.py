@@ -32,6 +32,13 @@ class SyncSummaryRequest(BaseModel):
     conversation_history: list[ChatMessage] = Field(default_factory=list)
 
 
+class ApiDocsRagRequest(BaseModel):
+    """接口文档 RAG 检索请求：PRD 内容 + 对话历史。"""
+
+    prd_content: str = Field(min_length=1)
+    conversation_history: list[ChatMessage] = Field(default_factory=list)
+
+
 class PrdStreamRequest(BaseModel):
     """PRD 流式生成请求。"""
 

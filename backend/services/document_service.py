@@ -8,6 +8,7 @@ PRD 使用 skills/prd-generator 包（instructions + references）构建提示�
 from collections.abc import AsyncIterator, Mapping, Sequence
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -18,6 +19,7 @@ from services.prompts import (
     OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE,
     PRD_GENERATION_PROMPT,
     PROMPTS_GENERATION_PROMPT,
+    RERANK_API_DOCS_PROMPT,
     SYNC_SUMMARY_PROMPT,
 )
 
@@ -177,6 +179,172 @@ async def sync_summary_from_conversation(
     content = response.content if isinstance(response.content, str) else ""
     parsed = _parse_json_object(content)
     return _merge_preserving_structure(dict(requirements_summary), parsed)
+
+
+_RAG_CORPUS_PATH = Path(__file__).resolve().parents[1] / "core" / "rag" / "api_docs_corpus.json"
+_RAG_CANDIDATE_LIMIT = 6
+_RAG_MAX_SELECTED = 4
+_RAG_FALLBACK_LIMIT = 3
+_RAG_CONTENT_EXCERPT = 100
+_MAX_PRD_CHARS = 8000
+_MAX_HISTORY_CHARS = 4000
+_RERANK_REQUEST = "请按系统提示中的规则，直接输出 JSON 数组。"
+
+_WORD_RE = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _extract_terms(text: str) -> set[str]:
+    """提取检索词：ASCII 单词 + 中文单字成词二元组（无需分词依赖）。"""
+    lowered = text.lower()
+    terms = set(_WORD_RE.findall(lowered))
+    for run in _CJK_RE.findall(lowered):
+        if len(run) == 1:
+            terms.add(run)
+        else:
+            terms.update(run[index : index + 2] for index in range(len(run) - 1))
+    return terms
+
+
+def _load_rag_corpus() -> list[dict[str, Any]]:
+    """读取检索语料；条目缺少非空字符串 id 时跳过。"""
+    data = json.loads(_RAG_CORPUS_PATH.read_text(encoding="utf-8"))
+    entries = data.get("entries", [])
+    if not isinstance(entries, list):
+        raise ValueError("api_docs_corpus.json 的 entries 必须是数组")
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+    ]
+
+
+def _score_rag_entry(entry: Mapping[str, Any], query_terms: set[str]) -> int:
+    """加权词法得分：关键词命中 ×3、标题命中 ×2、正文命中 ×1。"""
+    keywords = entry.get("keywords", [])
+    keyword_terms = _extract_terms(
+        " ".join(str(keyword) for keyword in keywords) if isinstance(keywords, list) else ""
+    )
+    title_terms = _extract_terms(str(entry.get("title", "")))
+    content_terms = _extract_terms(str(entry.get("content", "")))
+    return (
+        3 * len(keyword_terms & query_terms)
+        + 2 * len(title_terms & query_terms)
+        + len(content_terms & query_terms)
+    )
+
+
+def _truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else f"{text[:limit]}\n……（内容已截断）"
+
+
+def _format_rag_candidates(candidates: Sequence[Mapping[str, Any]]) -> str:
+    lines = []
+    for entry in candidates:
+        content = str(entry.get("content", ""))
+        excerpt = (
+            f"{content[:_RAG_CONTENT_EXCERPT]}……"
+            if len(content) > _RAG_CONTENT_EXCERPT
+            else content
+        )
+        lines.append(
+            f"{entry.get('id', '')}｜{entry.get('source', '')}｜{entry.get('title', '')}｜{excerpt}"
+        )
+    return "\n".join(lines)
+
+
+def _parse_json_array(text: str) -> list[Any]:
+    """从模型输出中截取首个 [ 到末个 ] 之间的内容并解析为 JSON 数组。"""
+    start = text.find("[")
+    end = text.rfind("]")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("输出中未找到 JSON 数组")
+    try:
+        parsed = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON 解析失败：{exc}") from exc
+    if not isinstance(parsed, list):
+        raise ValueError("输出不是 JSON 数组")
+    return parsed
+
+
+def _rag_hit(
+    entry: Mapping[str, Any],
+    score: int,
+    reason: str | None,
+) -> dict[str, Any]:
+    return {
+        "id": entry.get("id", ""),
+        "source": entry.get("source", ""),
+        "title": entry.get("title", ""),
+        "content": entry.get("content", ""),
+        "score": score,
+        "reason": reason,
+    }
+
+
+async def retrieve_api_docs_rag_hits(
+    prd_content: str,
+    conversation_history: Sequence[Mapping[str, str]],
+) -> list[dict[str, Any]]:
+    """按 PRD + 对话历史检索相关规范与历史接口示例：词法粗筛候选，再由 LLM 精排。"""
+    entries = _load_rag_corpus()
+    if not entries:
+        return []
+    history_text = (
+        "\n\n".join(
+            f"{_ROLE_LABELS.get(message.get('role', ''), message.get('role', ''))}："
+            f"{message.get('content', '')}"
+            for message in conversation_history
+        )
+        or "（无）"
+    )
+    scored = sorted(
+        ((_score_rag_entry(entry, _extract_terms(f"{prd_content}\n{history_text}")), entry) for entry in entries),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
+    candidates = [entry for score, entry in scored if score > 0][:_RAG_CANDIDATE_LIMIT]
+    if not candidates:
+        return []
+    scores = {entry["id"]: score for score, entry in scored}
+
+    prompt = RERANK_API_DOCS_PROMPT.format(
+        prd_content=_truncate(prd_content, _MAX_PRD_CHARS),
+        conversation_history=_truncate(history_text, _MAX_HISTORY_CHARS),
+        candidates=_format_rag_candidates(candidates),
+        max_k=_RAG_MAX_SELECTED,
+    )
+    llm = get_llm()
+    try:
+        response = await llm.ainvoke(
+            [SystemMessage(content=prompt), HumanMessage(content=_RERANK_REQUEST)]
+        )
+        content = response.content if isinstance(response.content, str) else ""
+        selections = _parse_json_array(content)
+    except ValueError:
+        return [
+            _rag_hit(entry, scores.get(entry["id"], 0), None)
+            for entry in candidates[:_RAG_FALLBACK_LIMIT]
+        ]
+
+    by_id = {entry["id"]: entry for entry in candidates}
+    hits: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for selection in selections:
+        if not isinstance(selection, dict):
+            continue
+        entry_id = selection.get("id")
+        if not isinstance(entry_id, str) or entry_id not in by_id or entry_id in seen:
+            continue
+        reason = selection.get("reason")
+        hits.append(
+            _rag_hit(by_id[entry_id], scores.get(entry_id, 0), reason if isinstance(reason, str) else None)
+        )
+        seen.add(entry_id)
+        if len(hits) >= _RAG_MAX_SELECTED:
+            break
+    return hits
 
 
 async def _astream_text(system_prompt: str, user_prompt: str) -> AsyncIterator[str]:

@@ -2,7 +2,8 @@
 
 生成类 Prompt 使用 str.format 占位符：{form_answers}、{project_summary}、
 {conversation_summary}、{prd_content}、{interface_doc_content}、
-{supplementary_requirements}、{requirements_summary}、{conversation_history}；
+{supplementary_requirements}、{requirements_summary}、{conversation_history}、
+{candidates}、{max_k}；
 其余大括号（如 F{n}、{code, message, data}）已转义为双大括号，可安全调用
 .format()。
 """
@@ -212,6 +213,28 @@ SYNC_SUMMARY_PROMPT = """# 角色定义
 # 输出格式
 - 只输出完整 JSON 对象本身：无解释、无前后缀、无 Markdown 代码围栏。
 - 对象结构与输入摘要完全一致。"""
+
+RERANK_API_DOCS_PROMPT = """# 角色定义
+你是接口文档知识库的检索精排器。你的任务是：根据 PRD 内容与对话历史，从候选条目中挑出对设计本项目接口文档真正有帮助的规范与历史接口示例。你不生成接口文档，只做筛选。
+
+# 输入信息
+【PRD 内容】
+{prd_content}
+
+【对话历史】「用户」消息是需求表达的主要来源，AI 消息仅作上下文参考。
+{conversation_history}
+
+【候选条目】（id｜来源｜标题｜内容摘要）
+{candidates}
+
+# 精排规则
+1. 只选择与 PRD 的功能领域、数据实体、交互流程或技术要求直接相关的条目；泛泛沾边的不选。
+2. 最多选择 {max_k} 条，宁缺毋滥；确实没有相关条目时返回空数组。
+3. 只能引用候选中的 id，不得编造候选之外的条目。
+
+# 输出格式
+- 只输出 JSON 数组：每个元素形如 {{"id": "候选条目 id", "reason": "一句话说明对本 PRD 的相关性"}}。
+- 无相关条目时输出 []。不要输出解释、前后缀或 Markdown 代码围栏。"""
 
 OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE = """你是文档编辑助手。请根据用户的修改指令，对给定文档做最小必要的局部修改。
 
