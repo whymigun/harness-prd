@@ -389,18 +389,26 @@ function App() {
     }
   }
 
-  const resetConversation = () => {
+  /** 仅清空会话与文档数据，保留表单答案（会话失效时带上已填信息重新开始）。 */
+  const handleBackToForm = () => {
     setMessages([])
     setConversationId(null)
     setStreamingContent('')
+    setIsStreaming(false)
     setChatError('')
     setDocError('')
     setDocStreamingContent('')
+    setIsGenerating(false)
     setPrdContent('')
     setApiDocsContent('')
     setPromptsContent('')
-    setIsStreaming(false)
     setViewState('form')
+  }
+
+  /** 开始新项目：清空全部数据（含表单答案）并回到第一步。 */
+  const handleRestart = () => {
+    handleBackToForm()
+    setFormData({})
   }
 
   const docHandlers = {
@@ -426,6 +434,28 @@ function App() {
 
   const getDocumentContent = (kind: DocumentKind): string =>
     kind === 'prd' ? prdContent : kind === 'apiDocs' ? apiDocsContent : promptsContent
+
+  /** 内容非空才视为已生成，避免空白文档流转到下游或完成页。 */
+  const documentExists = (kind: DocumentKind): boolean =>
+    getDocumentContent(kind).trim().length > 0
+
+  /** 串行解锁：生成/重新生成要求直接上游文档非空。 */
+  const upstreamReady = (kind: DocumentKind): boolean =>
+    kind === 'prd' ? true : kind === 'apiDocs' ? documentExists('prd') : documentExists('apiDocs')
+
+  const goToReview = (kind: DocumentKind) => {
+    if (!documentExists(kind)) return
+    setViewState(DOCUMENT_VIEWS[kind].review)
+  }
+
+  const canEndTask = (): boolean =>
+    documentExists('prd') && documentExists('apiDocs') && documentExists('prompts')
+
+  /** 三份文档齐备才允许进入完成页，防止空白文档被标记完成。 */
+  const handleEndTask = () => {
+    if (!canEndTask()) return
+    setViewState('done')
+  }
 
   const runDocumentStream = async (
     kind: DocumentKind,
@@ -504,7 +534,8 @@ function App() {
     )
   }
 
-  const hasAssistantReply = messages.some((message) => message.role === 'assistant')
+  const canGeneratePrd =
+    conversationId !== null && messages.some((message) => message.role === 'assistant')
 
   const displayedMessages: ChatMessage[] = isStreaming
     ? [...messages, { role: 'assistant', content: streamingContent || '正在思考…' }]
@@ -527,15 +558,16 @@ function App() {
     const regenerate: DocumentAction = {
       label: '重新生成',
       onClick: () => handleGenerateDocument(kind),
+      disabled: !upstreamReady(kind),
     }
     if (kind === 'prd') {
-      return apiDocsContent
+      return documentExists('apiDocs')
         ? [
             regenerate,
             {
               label: '查看接口文档',
               variant: 'primary',
-              onClick: () => setViewState('review-api-docs'),
+              onClick: () => goToReview('apiDocs'),
             },
           ]
         : [
@@ -544,17 +576,18 @@ function App() {
               label: '通过，生成接口文档',
               variant: 'primary',
               onClick: handleGenerateApiDocs,
+              disabled: !documentExists('prd'),
             },
           ]
     }
     if (kind === 'apiDocs') {
-      return promptsContent
+      return documentExists('prompts')
         ? [
             regenerate,
             {
               label: '查看提示词套件',
               variant: 'primary',
-              onClick: () => setViewState('review-prompts'),
+              onClick: () => goToReview('prompts'),
             },
           ]
         : [
@@ -563,6 +596,7 @@ function App() {
               label: '通过，生成提示词套件',
               variant: 'primary',
               onClick: handleGeneratePrompts,
+              disabled: !documentExists('apiDocs'),
             },
           ]
     }
@@ -571,7 +605,8 @@ function App() {
       {
         label: '通过，完成',
         variant: 'primary',
-        onClick: () => setViewState('done'),
+        onClick: handleEndTask,
+        disabled: !canEndTask(),
       },
     ]
   }
@@ -638,7 +673,7 @@ function App() {
                 <span>{friendlyChatError(chatError)}</span>
                 <button
                   type="button"
-                  onClick={resetConversation}
+                  onClick={handleBackToForm}
                   className="shrink-0 font-medium underline underline-offset-2 hover:text-red-700"
                 >
                   返回表单重新开始
@@ -651,7 +686,7 @@ function App() {
             <div className="border-t border-slate-200 p-3">
               <ChatInput onSend={handleSendMessage} loading={isStreaming} />
             </div>
-            {hasAssistantReply && (
+            {canGeneratePrd && (
               <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3">
                 <p className="hidden text-xs text-slate-400 sm:block">
                   可继续补充细节；对话与表单将作为生成输入。
@@ -678,30 +713,36 @@ function App() {
               PRD、接口文档与提示词套件已完成，可随时查看、复制或重新生成。
             </p>
             <div className="mt-6 flex flex-wrap justify-center gap-2">
+              {documentExists('prd') && (
+                <button
+                  type="button"
+                  onClick={() => goToReview('prd')}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  查看 PRD
+                </button>
+              )}
+              {documentExists('apiDocs') && (
+                <button
+                  type="button"
+                  onClick={() => goToReview('apiDocs')}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  查看接口文档
+                </button>
+              )}
+              {documentExists('prompts') && (
+                <button
+                  type="button"
+                  onClick={() => goToReview('prompts')}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  查看提示词套件
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setViewState('review-prd')}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-              >
-                查看 PRD
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewState('review-api-docs')}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-              >
-                查看接口文档
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewState('review-prompts')}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-              >
-                查看提示词套件
-              </button>
-              <button
-                type="button"
-                onClick={resetConversation}
+                onClick={handleRestart}
                 className="rounded-lg bg-primary-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700"
               >
                 开始新项目
