@@ -1,0 +1,8 @@
+name: prd-generator
+version: 0.1.0
+description: 依据产品表单信息与对话记录，生成结构化的产品需求文档（PRD）
+instructions: instructions.md
+references:
+  - references/field-schema.json
+  - references/prd-template.md
+  - references/writing-rules.md
