@@ -1,0 +1,545 @@
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
+
+const PLATFORMS = ['网页应用', '微信小程序', 'App', 'CLI']
+const AUTH_OPTIONS = ['需要登录', '不需要登录']
+const STORAGE_OPTIONS = ['需要数据库', '不需要数据库']
+
+const controlBase =
+  'w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus:outline-none focus:ring-2'
+
+function controlClass(hasError: boolean) {
+  return `${controlBase} ${
+    hasError
+      ? 'border-red-400 focus:border-red-500 focus:ring-red-400/30'
+      : 'border-slate-300 focus:border-primary-500 focus:ring-primary-500/30'
+  }`
+}
+
+type BlockId = 'product' | 'features' | 'tech' | 'constraints'
+
+interface StructuredFormValues {
+  product_name: string
+  platform: string
+  product_goal: string
+  target_users: string
+  mvp_features: string
+  v2_features: string
+  ui_pages: string
+  key_interactions: string
+  auth: string
+  storage: string
+  frontend_stack: string
+  backend_stack: string
+  deployment: string
+  llm_usage: string
+  security: string
+  performance: string
+  usability: string
+  in_scope: string
+  out_of_scope: string
+}
+
+const INITIAL_VALUES: StructuredFormValues = {
+  product_name: '',
+  platform: '',
+  product_goal: '',
+  target_users: '',
+  mvp_features: '',
+  v2_features: '',
+  ui_pages: '',
+  key_interactions: '',
+  auth: '',
+  storage: '',
+  frontend_stack: '',
+  backend_stack: '',
+  deployment: '',
+  llm_usage: '',
+  security: '',
+  performance: '',
+  usability: '',
+  in_scope: '',
+  out_of_scope: '',
+}
+
+/** 字段名与 skills/prd-generator/references/field-schema.json 对齐；schema 未覆盖的录入项归入 technical_constraints 与扩展键。 */
+export interface StructuredFormPayload {
+  product_name: string
+  product_goal: string
+  target_users: string[]
+  platform: string
+  mvp_features: { name: string; description: string; value: string }[]
+  v2_features: string[]
+  ui_pages: { name: string; modules: string[]; note: string }[]
+  technical_constraints: {
+    auth: string
+    storage: string
+    frontend: string
+    backend: string
+    deployment: string
+    llm_usage: string
+  }
+  key_interactions: string
+  non_functional: { security: string; performance: string; usability: string }
+  scope: { in_scope: string; out_of_scope: string }
+}
+
+function splitLines(value: string): string[] {
+  return value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+function splitCells(line: string): string[] {
+  return line.split('｜').map((cell) => cell.trim())
+}
+
+function parseMvpFeatures(value: string) {
+  return splitLines(value).map((line) => {
+    const [name = '', description = '', valueText = ''] = splitCells(line)
+    return { name, description, value: valueText }
+  })
+}
+
+function parseUiPages(value: string) {
+  return splitLines(value).map((line) => {
+    const [name = '', modules = '', note = ''] = splitCells(line)
+    return {
+      name,
+      modules: modules
+        .split(',')
+        .map((module) => module.trim())
+        .filter(Boolean),
+      note,
+    }
+  })
+}
+
+function buildPayload(values: StructuredFormValues): StructuredFormPayload {
+  return {
+    product_name: values.product_name.trim(),
+    product_goal: values.product_goal.trim(),
+    target_users: splitLines(values.target_users),
+    platform: values.platform,
+    mvp_features: parseMvpFeatures(values.mvp_features),
+    v2_features: splitLines(values.v2_features),
+    ui_pages: parseUiPages(values.ui_pages),
+    technical_constraints: {
+      auth: values.auth,
+      storage: values.storage,
+      frontend: values.frontend_stack.trim(),
+      backend: values.backend_stack.trim(),
+      deployment: values.deployment.trim(),
+      llm_usage: values.llm_usage.trim(),
+    },
+    key_interactions: values.key_interactions.trim(),
+    non_functional: {
+      security: values.security.trim(),
+      performance: values.performance.trim(),
+      usability: values.usability.trim(),
+    },
+    scope: {
+      in_scope: values.in_scope.trim(),
+      out_of_scope: values.out_of_scope.trim(),
+    },
+  }
+}
+
+interface TextFieldProps {
+  id: keyof StructuredFormValues
+  label: string
+  value: string
+  placeholder: string
+  error?: string
+  required?: boolean
+  rows?: number
+  onChange: (id: keyof StructuredFormValues, value: string) => void
+}
+
+function TextField({
+  id,
+  label,
+  value,
+  placeholder,
+  error,
+  required,
+  rows,
+  onChange,
+}: TextFieldProps) {
+  const invalid = Boolean(error)
+
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-800">
+        {label}
+        {required && <span className="ml-0.5 text-red-500">*</span>}
+      </label>
+      {rows === undefined ? (
+        <input
+          id={id}
+          type="text"
+          value={value}
+          placeholder={placeholder}
+          aria-invalid={invalid}
+          onChange={(e) => onChange(id, e.target.value)}
+          className={controlClass(invalid)}
+        />
+      ) : (
+        <textarea
+          id={id}
+          rows={rows}
+          value={value}
+          placeholder={placeholder}
+          aria-invalid={invalid}
+          onChange={(e) => onChange(id, e.target.value)}
+          className={`${controlClass(invalid)} resize-y`}
+        />
+      )}
+      {error && <p className="mt-1 text-xs text-red-500">{error}</p>}
+    </div>
+  )
+}
+
+interface SelectFieldProps {
+  id: keyof StructuredFormValues
+  label: string
+  value: string
+  options: string[]
+  error?: string
+  required?: boolean
+  onChange: (id: keyof StructuredFormValues, value: string) => void
+}
+
+function SelectField({ id, label, value, options, error, required, onChange }: SelectFieldProps) {
+  const invalid = Boolean(error)
+
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-slate-800">
+        {label}
+        {required && <span className="ml-0.5 text-red-500">*</span>}
+      </label>
+      <select
+        id={id}
+        value={value}
+        aria-invalid={invalid}
+        onChange={(e) => onChange(id, e.target.value)}
+        className={`${controlClass(invalid)} cursor-pointer`}
+      >
+        <option value="" disabled>
+          请选择
+        </option>
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+      </select>
+      {error && <p className="mt-1 text-xs text-red-500">{error}</p>}
+    </div>
+  )
+}
+
+interface FormSectionProps {
+  title: string
+  required?: boolean
+  open: boolean
+  onToggle: () => void
+  children: ReactNode
+}
+
+function FormSection({ title, required, open, onToggle, children }: FormSectionProps) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+      >
+        <span>
+          {title}
+          {required && (
+            <span className="ml-1.5 rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-500">
+              必填
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          className={`h-4 w-4 text-slate-400 transition-transform ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+      {open && <div className="space-y-5 border-t border-slate-200 p-4">{children}</div>}
+    </div>
+  )
+}
+
+export default function AppV2() {
+  const [values, setValues] = useState<StructuredFormValues>(INITIAL_VALUES)
+  const [errors, setErrors] = useState<
+    Partial<Record<keyof StructuredFormValues, string>>
+  >({})
+  const [openSections, setOpenSections] = useState<Record<BlockId, boolean>>({
+    product: true,
+    features: false,
+    tech: false,
+    constraints: false,
+  })
+  const [payload, setPayload] = useState<StructuredFormPayload | null>(null)
+
+  const toggleSection = (id: BlockId) => {
+    setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const handleChange = (id: keyof StructuredFormValues, value: string) => {
+    setValues((prev) => ({ ...prev, [id]: value }))
+    setErrors((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const nextErrors: Partial<Record<keyof StructuredFormValues, string>> = {}
+    if (!values.product_name.trim()) nextErrors.product_name = '请填写产品名称'
+    if (!values.platform) nextErrors.platform = '请选择平台'
+    if (!values.product_goal.trim()) nextErrors.product_goal = '请填写核心目标'
+    if (!values.target_users.trim()) nextErrors.target_users = '请填写目标用户'
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) {
+      setOpenSections((prev) => ({ ...prev, product: true }))
+      setPayload(null)
+      return
+    }
+    setPayload(buildPayload(values))
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto max-w-3xl px-4 py-4">
+          <div className="flex items-baseline gap-3">
+            <h1 className="text-lg font-semibold text-slate-900">Harness</h1>
+            <p className="text-sm text-slate-400">结构化录入产品信息（V2）</p>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-3xl px-4 py-8">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <FormSection
+            title="产品与用户"
+            required
+            open={openSections.product}
+            onToggle={() => toggleSection('product')}
+          >
+            <TextField
+              id="product_name"
+              label="产品名称"
+              value={values.product_name}
+              placeholder="例如：星舰看板"
+              error={errors.product_name}
+              required
+              onChange={handleChange}
+            />
+            <SelectField
+              id="platform"
+              label="平台"
+              value={values.platform}
+              options={PLATFORMS}
+              error={errors.platform}
+              required
+              onChange={handleChange}
+            />
+            <TextField
+              id="product_goal"
+              label="核心目标"
+              value={values.product_goal}
+              placeholder="要解决什么问题、为谁带来什么价值，例如：让独立开发者 10 分钟内搭好任务看板"
+              error={errors.product_goal}
+              required
+              rows={3}
+              onChange={handleChange}
+            />
+            <TextField
+              id="target_users"
+              label="目标用户"
+              value={values.target_users}
+              placeholder={'每行一个用户角色，例如：\n独立开发者\n小型产品团队'}
+              error={errors.target_users}
+              required
+              rows={3}
+              onChange={handleChange}
+            />
+          </FormSection>
+
+          <FormSection
+            title="功能与页面"
+            open={openSections.features}
+            onToggle={() => toggleSection('features')}
+          >
+            <TextField
+              id="mvp_features"
+              label="MVP 功能"
+              value={values.mvp_features}
+              placeholder={'每行一条：功能名｜描述｜价值\n例如：任务看板｜拖拽调整任务状态｜一眼掌握进度'}
+              rows={5}
+              onChange={handleChange}
+            />
+            <TextField
+              id="v2_features"
+              label="未来规划"
+              value={values.v2_features}
+              placeholder={'每行一个未来功能，例如：团队协作'}
+              rows={3}
+              onChange={handleChange}
+            />
+            <TextField
+              id="ui_pages"
+              label="页面结构"
+              value={values.ui_pages}
+              placeholder={'每行一页：页面名｜模块1,模块2｜备注\n例如：看板页｜任务列表,筛选栏｜默认首页'}
+              rows={4}
+              onChange={handleChange}
+            />
+            <TextField
+              id="key_interactions"
+              label="关键交互"
+              value={values.key_interactions}
+              placeholder="描述关键操作与跳转，例如：创建任务 → 拖入对应列 → 状态自动保存"
+              rows={3}
+              onChange={handleChange}
+            />
+          </FormSection>
+
+          <FormSection
+            title="技术约束"
+            open={openSections.tech}
+            onToggle={() => toggleSection('tech')}
+          >
+            <div className="grid gap-5 sm:grid-cols-2">
+              <SelectField
+                id="auth"
+                label="用户认证"
+                value={values.auth}
+                options={AUTH_OPTIONS}
+                onChange={handleChange}
+              />
+              <SelectField
+                id="storage"
+                label="数据存储"
+                value={values.storage}
+                options={STORAGE_OPTIONS}
+                onChange={handleChange}
+              />
+            </div>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <TextField
+                id="frontend_stack"
+                label="前端技术"
+                value={values.frontend_stack}
+                placeholder="例如：React + TypeScript"
+                onChange={handleChange}
+              />
+              <TextField
+                id="backend_stack"
+                label="后端技术"
+                value={values.backend_stack}
+                placeholder="例如：FastAPI + PostgreSQL"
+                onChange={handleChange}
+              />
+            </div>
+            <TextField
+              id="deployment"
+              label="部署方式"
+              value={values.deployment}
+              placeholder="例如：Docker 部署到自有云服务器"
+              onChange={handleChange}
+            />
+            <TextField
+              id="llm_usage"
+              label="LLM 使用说明"
+              value={values.llm_usage}
+              placeholder="是否使用 LLM 及用途，例如：用 Claude 生成任务摘要；不使用则填「不使用」"
+              rows={3}
+              onChange={handleChange}
+            />
+          </FormSection>
+
+          <FormSection
+            title="非功能与范围"
+            open={openSections.constraints}
+            onToggle={() => toggleSection('constraints')}
+          >
+            <TextField
+              id="security"
+              label="安全要求"
+              value={values.security}
+              placeholder="例如：接口鉴权、敏感字段脱敏"
+              rows={2}
+              onChange={handleChange}
+            />
+            <TextField
+              id="performance"
+              label="性能要求"
+              value={values.performance}
+              placeholder="例如：首屏加载 < 2s、支持 100 并发"
+              rows={2}
+              onChange={handleChange}
+            />
+            <TextField
+              id="usability"
+              label="可用性要求"
+              value={values.usability}
+              placeholder="例如：桌面端 Chrome / Edge 最新版，核心操作不超过 3 步"
+              rows={2}
+              onChange={handleChange}
+            />
+            <TextField
+              id="in_scope"
+              label="在范围内"
+              value={values.in_scope}
+              placeholder="本期必须交付的内容，例如：任务 CRUD、看板视图"
+              rows={3}
+              onChange={handleChange}
+            />
+            <TextField
+              id="out_of_scope"
+              label="不在范围内"
+              value={values.out_of_scope}
+              placeholder="本期明确不做的内容，例如：团队协作、移动端"
+              rows={3}
+              onChange={handleChange}
+            />
+          </FormSection>
+
+          <button
+            type="submit"
+            className="w-full rounded-lg bg-primary-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800"
+          >
+            提交
+          </button>
+        </form>
+
+        {payload && (
+          <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="text-base font-semibold text-slate-900">提交结果（Schema 对齐预览）</h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              与 field-schema.json 对齐；schema 未定义的录入项放入 key_interactions 与
+              non_functional / scope 扩展字段。
+            </p>
+            <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
+              {JSON.stringify(payload, null, 2)}
+            </pre>
+          </section>
+        )}
+      </main>
+    </div>
+  )
+}
