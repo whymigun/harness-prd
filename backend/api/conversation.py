@@ -122,6 +122,19 @@ async def generate_prd_from_summary_stream(
     return _sse_response(_document_event_stream(chunks))
 
 
+@router.post("/generate-prd-dual-agent-stream")
+async def generate_prd_dual_agent_stream(
+    payload: PrdFromSummaryStreamRequest,
+) -> StreamingResponse:
+    """双智能体流式生成 PRD：Writer 初稿 + Review 审核，按需重写（stage / review / chunk / done / error）。"""
+    return _sse_response(
+        document_service.generate_prd_dual_agent_stream(
+            requirements_summary=payload.requirements_summary,
+            conversation_history=[message.model_dump() for message in payload.conversation_history],
+        )
+    )
+
+
 @router.post("/generate-api-docs-stream")
 async def generate_api_docs_stream(payload: ApiDocsStreamRequest) -> StreamingResponse:
     """基于已审核 PRD 流式生成接口文档（chunk / done / error）。"""

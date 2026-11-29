@@ -1,8 +1,9 @@
 """文档服务：PRD / 接口文档 / 提示词套件的生成与优化。
 
 PRD 使用 skills/prd-generator 包（instructions + references）构建提示词，
+支持单智能体直出与双智能体（Writer 初稿 + Review 审核后按需重写）两种方式；
 其余文档沿用 services/prompts.py 模板。所有生成方法均为异步生成器，
-通过 LLM astream 逐块产出纯文本增量，由路由层包装为 SSE 事件。
+通过 LLM astream 逐块产出增量，由路由层包装为 SSE 事件。
 """
 
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -18,6 +19,7 @@ from services.prompts import (
     API_DOCS_GENERATION_PROMPT,
     OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE,
     PRD_GENERATION_PROMPT,
+    PRD_REVIEW_PROMPT,
     PROMPTS_GENERATION_PROMPT,
     RERANK_API_DOCS_PROMPT,
     SYNC_SUMMARY_PROMPT,
@@ -38,6 +40,12 @@ _DOCUMENT_REQUEST = "请按系统提示中的输入与模板，直接输出完�
 _OPTIMIZE_REQUEST = "请按【修改指令】修改【文档原文】，直接输出修改后的完整文档正文。"
 _SYNC_SUMMARY_REQUEST = "请按系统提示中的规则，直接输出回填后的完整 JSON 对象。"
 _PRD_FROM_SUMMARY_REQUEST = "请按系统提示中的输入与模板，直接输出完整 PRD 文档正文。"
+_PRD_REVIEW_REQUEST = "请按系统提示中的维度与格式，直接输出 JSON 审核结论。"
+
+_PRD_MAX_REWRITES = 2
+_MAX_REVIEW_ISSUES = 12
+_MAX_ISSUE_CHARS = 200
+_MAX_DRAFT_FOR_REWRITE = 16000
 
 
 def _load_skill_artifact(name: str) -> str:
@@ -427,6 +435,151 @@ async def generate_prd_from_summary_stream(
     prompt = _build_prd_from_summary_prompt(requirements_summary, conversation_history)
     async for delta in _astream_text(prompt, _PRD_FROM_SUMMARY_REQUEST):
         yield delta
+
+
+def _format_review_issues(issues: Sequence[Mapping[str, Any]]) -> str:
+    lines = []
+    for index, issue in enumerate(issues[:_MAX_REVIEW_ISSUES], start=1):
+        section = str(issue.get("section", "")).strip() or "未标注章节"
+        problem = str(issue.get("problem", "")).strip()[:_MAX_ISSUE_CHARS]
+        suggestion = str(issue.get("suggestion", "")).strip()[:_MAX_ISSUE_CHARS]
+        lines.append(
+            f"{index}. 【{section}】{problem}"
+            f"（修订方向：{suggestion or '按审核意见修复'}）"
+        )
+    return "\n".join(lines)
+
+
+def _build_prd_rewrite_prompt(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]],
+    previous_draft: str,
+    issues: Sequence[Mapping[str, Any]],
+) -> str:
+    """在摘要直出提示词基础上追加审核意见与上一稿，要求输出修订后的完整文档。"""
+    base = _build_prd_from_summary_prompt(requirements_summary, conversation_history)
+    return (
+        f"{base}\n\n# 修订任务\n\n"
+        "上一稿未通过审核，审核意见如下：\n\n"
+        f"{_format_review_issues(issues)}\n\n"
+        f"【上一稿全文】\n\n{_truncate(previous_draft, _MAX_DRAFT_FOR_REWRITE)}\n\n"
+        "请输出修订后的完整 PRD 正文：逐条修复上述审核意见，未被指出的部分保持不变；"
+        "被指出为编造的内容必须删除或在该处标注「待确认」，不得替换为其他具体细节；"
+        "仍须遵守上述生成约束，不得引入新信息。"
+    )
+
+
+def _build_prd_review_prompt(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]],
+    prd_content: str,
+) -> str:
+    return PRD_REVIEW_PROMPT.format(
+        requirements_summary=json.dumps(dict(requirements_summary), ensure_ascii=False, indent=2),
+        conversation_history=_format_conversation_history(conversation_history),
+        prd_content=prd_content,
+    )
+
+
+def _normalize_review_issues(parsed: Mapping[str, Any]) -> list[dict[str, str]]:
+    """把审核输出规整为 {section, problem, suggestion} 列表；缺 problem 的条目丢弃。"""
+    raw = parsed.get("issues")
+    if not isinstance(raw, list):
+        return []
+    issues: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        problem = item.get("problem")
+        if not isinstance(problem, str) or not problem.strip():
+            continue
+        issues.append(
+            {
+                "section": str(item.get("section") or "").strip() or "未标注章节",
+                "problem": problem.strip()[:_MAX_ISSUE_CHARS],
+                "suggestion": str(item.get("suggestion") or "").strip()[:_MAX_ISSUE_CHARS],
+            }
+        )
+        if len(issues) >= _MAX_REVIEW_ISSUES:
+            break
+    return issues
+
+
+async def _review_prd_draft(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]],
+    prd_content: str,
+) -> list[dict[str, str]]:
+    """审核 PRD 初稿；审核调用或解析失败时返回空列表（视为通过，避免无效重写）。"""
+    prompt = _build_prd_review_prompt(requirements_summary, conversation_history, prd_content)
+    try:
+        llm = get_llm()
+        response = await llm.ainvoke(
+            [SystemMessage(content=prompt), HumanMessage(content=_PRD_REVIEW_REQUEST)]
+        )
+        content = response.content if isinstance(response.content, str) else ""
+        parsed = _parse_json_object(content)
+    except Exception:
+        return []
+    return _normalize_review_issues(parsed)
+
+
+async def generate_prd_dual_agent_stream(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]] = (),
+) -> AsyncIterator[dict[str, Any]]:
+    """双智能体生成 PRD：Writer 产出初稿 → Review 审核 → 有问题自动重写。
+
+    事件流：stage（writing / reviewing / rewriting / done）、review（每轮审核结论）、
+    chunk（当前稿的文本增量，重写开始时从头重放）、done / error。
+    """
+    yield {"event": "stage", "data": {"stage": "writing", "message": "PRD Writer 正在生成初稿"}}
+
+    draft = ""
+    issues: list[dict[str, str]] = []
+    rewrite_count = 0
+    round_no = 0
+
+    while True:
+        prompt = (
+            _build_prd_from_summary_prompt(requirements_summary, conversation_history)
+            if round_no == 0
+            else _build_prd_rewrite_prompt(
+                requirements_summary, conversation_history, draft, issues
+            )
+        )
+        parts: list[str] = []
+        try:
+            async for delta in _astream_text(prompt, _PRD_FROM_SUMMARY_REQUEST):
+                parts.append(delta)
+                yield {"event": "chunk", "data": {"content": delta}}
+        except Exception as exc:
+            yield {"event": "error", "data": {"message": f"PRD 生成失败：{exc}"}}
+            return
+
+        draft = "".join(parts)
+        round_no += 1
+        yield {
+            "event": "stage",
+            "data": {"stage": "reviewing", "message": f"PRD Review 正在审核（第 {round_no} 轮）"},
+        }
+        issues = await _review_prd_draft(requirements_summary, conversation_history, draft)
+        yield {
+            "event": "review",
+            "data": {"round": round_no, "passed": not issues, "issues": issues},
+        }
+
+        if not issues or rewrite_count >= _PRD_MAX_REWRITES:
+            break
+        rewrite_count += 1
+        yield {
+            "event": "stage",
+            "data": {"stage": "rewriting", "message": f"根据修订意见重写（第 {rewrite_count} 轮）"},
+        }
+
+    message = "生成完成" if not issues else f"生成完成（仍有 {len(issues)} 条审核意见待处理）"
+    yield {"event": "stage", "data": {"stage": "done", "message": message}}
+    yield {"event": "done", "data": {}}
 
 
 async def generate_api_docs_stream(
