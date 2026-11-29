@@ -25,6 +25,13 @@ class ChatMessage(BaseModel):
     content: str
 
 
+class SyncSummaryRequest(BaseModel):
+    """结构化需求摘要回填请求：当前摘要 + 对话历史。"""
+
+    requirements_summary: dict[str, Any]
+    conversation_history: list[ChatMessage] = Field(default_factory=list)
+
+
 class PrdStreamRequest(BaseModel):
     """PRD 流式生成请求。"""
 

@@ -2,8 +2,9 @@
 
 生成类 Prompt 使用 str.format 占位符：{form_answers}、{project_summary}、
 {conversation_summary}、{prd_content}、{interface_doc_content}、
-{supplementary_requirements}；其余大括号（如 F{n}、{code, message, data}）
-已转义为双大括号，可安全调用 .format()。
+{supplementary_requirements}、{requirements_summary}、{conversation_history}；
+其余大括号（如 F{n}、{code, message, data}）已转义为双大括号，可安全调用
+.format()。
 """
 
 SYSTEM_PROMPT = """你是 Harness 的产品对话助手，一位经验丰富的产品经理搭档。你说话直接、务实，擅长把模糊的想法收束成可执行的需求。全程使用中文。
@@ -189,6 +190,28 @@ PROMPTS_GENERATION_PROMPT = """# 角色定义
 - 第 4 章内按 `### M1 模块名` 分节；每步以 `#### T3 ……` 标题 + 步骤头表格 + text 代码块（提示词正文）+ `- [ ]` 完成标准清单呈现。
 - 提示词正文必须放代码块（便于一键复制）；其余内容用普通 Markdown。
 - 禁止开场白、结束语，直接输出正文。"""
+
+SYNC_SUMMARY_PROMPT = """# 角色定义
+你是 Harness 的需求摘要回填器。你的唯一任务是对照对话历史，把用户明确补充或修正的信息回填到结构化需求摘要中。你不提问，不解释，只输出 JSON。
+
+# 输入信息
+【当前结构化需求摘要】（JSON，字段结构不可变）
+{requirements_summary}
+
+【对话历史】按时间顺序排列；「用户」消息是唯一的信息来源，AI 消息仅作上下文参考。
+{conversation_history}
+
+# 回填规则
+1. 仅当用户明确补充或修正摘要中的信息时才更新对应字段；以下情况一律保持原值：用户只是提问、寒暄、表达模糊（如「可能」「大概」）、未明确表态，或仅同意 AI 建议但未给出明确确认。
+2. 不确定的内容保持原值；宁可少改，不可臆测。
+3. 不新增、不删除、不重命名字段；不发明摘要与对话都未提及的内容；输出必须包含与输入完全相同的全部字段。
+4. 没有可回填的信息时，原样输出输入摘要。
+5. 保持各字段原类型（string / array / object）；列表元素结构（如 mvp_features 的 name、description、user_value）与写法保持不变。
+6. 列表条目仅在用户明确要求增删或修正时才变动，新增条目沿用原有写法。
+
+# 输出格式
+- 只输出完整 JSON 对象本身：无解释、无前后缀、无 Markdown 代码围栏。
+- 对象结构与输入摘要完全一致。"""
 
 OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE = """你是文档编辑助手。请根据用户的修改指令，对给定文档做最小必要的局部修改。
 

@@ -5,8 +5,10 @@ PRD 使用 skills/prd-generator 包（instructions + references）构建提示�
 通过 LLM astream 逐块产出纯文本增量，由路由层包装为 SSE 事件。
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
+import json
 from pathlib import Path
+from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -16,6 +18,7 @@ from services.prompts import (
     OPTIMIZE_DOCUMENT_PROMPT_TEMPLATE,
     PRD_GENERATION_PROMPT,
     PROMPTS_GENERATION_PROMPT,
+    SYNC_SUMMARY_PROMPT,
 )
 
 _GENERATION_TEMPLATES = {
@@ -31,6 +34,7 @@ _EMPTY_SUPPLEMENTARY_REQUIREMENTS = "（无补充要求）"
 
 _DOCUMENT_REQUEST = "请按系统提示中的输入与模板，直接输出完整文档正文。"
 _OPTIMIZE_REQUEST = "请按【修改指令】修改【文档原文】，直接输出修改后的完整文档正文。"
+_SYNC_SUMMARY_REQUEST = "请按系统提示中的规则，直接输出回填后的完整 JSON 对象。"
 
 
 def _load_skill_artifact(name: str) -> str:
@@ -104,6 +108,75 @@ def build_optimize_prompt(document_content: str, instruction: str) -> str:
         document_content=document_content,
         instruction=instruction,
     )
+
+
+_ROLE_LABELS = {"user": "用户", "assistant": "AI"}
+
+
+def build_sync_summary_prompt(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]],
+) -> str:
+    """把当前摘要与对话历史填入回填模板。"""
+    summary_text = json.dumps(dict(requirements_summary), ensure_ascii=False, indent=2)
+    history_text = (
+        "\n\n".join(
+            f"{_ROLE_LABELS.get(message.get('role', ''), message.get('role', ''))}："
+            f"{message.get('content', '')}"
+            for message in conversation_history
+        )
+        or "（无）"
+    )
+    return SYNC_SUMMARY_PROMPT.format(
+        requirements_summary=summary_text,
+        conversation_history=history_text,
+    )
+
+
+def _parse_json_object(text: str) -> dict[str, Any]:
+    """从模型输出中截取首个 { 到末个 } 之间的内容并解析为 JSON 对象。"""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        raise ValueError("输出中未找到 JSON 对象")
+    try:
+        parsed = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON 解析失败：{exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("输出不是 JSON 对象")
+    return parsed
+
+
+def _merge_preserving_structure(original: Any, updated: Any) -> Any:
+    """以原摘要为骨架合并回填结果：只保留原有字段与原类型，其余取原值。"""
+    if isinstance(original, dict):
+        if not isinstance(updated, dict):
+            return original
+        return {
+            key: _merge_preserving_structure(value, updated.get(key, value))
+            for key, value in original.items()
+        }
+    if isinstance(original, list):
+        return updated if isinstance(updated, list) else original
+    if isinstance(updated, (dict, list)):
+        return original
+    return original if updated is None else updated
+
+
+async def sync_summary_from_conversation(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]],
+) -> dict[str, Any]:
+    """基于对话历史回填结构化需求摘要，返回与原结构完全一致的新摘要。"""
+    prompt = build_sync_summary_prompt(requirements_summary, conversation_history)
+    llm = get_llm()
+    response = await llm.ainvoke(
+        [SystemMessage(content=prompt), HumanMessage(content=_SYNC_SUMMARY_REQUEST)]
+    )
+    content = response.content if isinstance(response.content, str) else ""
+    parsed = _parse_json_object(content)
+    return _merge_preserving_structure(dict(requirements_summary), parsed)
 
 
 async def _astream_text(system_prompt: str, user_prompt: str) -> AsyncIterator[str]:

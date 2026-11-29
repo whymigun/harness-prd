@@ -12,6 +12,7 @@ from api.schemas import (
     OptimizeDocumentRequest,
     PrdStreamRequest,
     PromptsStreamRequest,
+    SyncSummaryRequest,
 )
 from core.config import BASE_DIR
 from models.form import FormSubmission, QuestionsConfig
@@ -142,6 +143,19 @@ async def optimize_document_stream(payload: OptimizeDocumentRequest) -> Streamin
         instruction=payload.instruction,
     )
     return _sse_response(_document_event_stream(chunks, failure_label="文档优化失败"))
+
+
+@router.post("/sync-summary-from-conversation")
+async def sync_summary_from_conversation(payload: SyncSummaryRequest) -> dict[str, Any]:
+    """基于对话历史回填结构化需求摘要（仅用户明确补充/修正才更新）。"""
+    try:
+        updated = await document_service.sync_summary_from_conversation(
+            requirements_summary=payload.requirements_summary,
+            conversation_history=[message.model_dump() for message in payload.conversation_history],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=f"回填结果解析失败：{exc}") from exc
+    return {"requirements_summary": updated}
 
 
 @router.post("/summary")
