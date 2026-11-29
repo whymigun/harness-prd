@@ -1,4 +1,43 @@
 {
-  "version": 1,
-  "fields": []
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PRD 生成输入字段",
+  "type": "object",
+  "properties": {
+    "product_name": {
+      "type": "string",
+      "description": "产品名称，用于文档标题与项目命名"
+    },
+    "product_goal": {
+      "type": "string",
+      "description": "产品目标：解决什么问题、为谁创造什么价值"
+    },
+    "target_users": {
+      "description": "目标用户：单个角色描述，或以数组列出多类核心用户",
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "platform": {
+      "type": "string",
+      "description": "平台类型，如 Web 网页 / 移动端 H5 / 微信小程序 / 桌面应用"
+    },
+    "mvp_features": {
+      "type": "array",
+      "description": "MVP 功能清单，按优先级排列"
+    },
+    "v2_features": {
+      "type": "array",
+      "description": "二期功能规划"
+    },
+    "ui_pages": {
+      "type": "array",
+      "description": "页面清单，按用户流程顺序排列"
+    },
+    "technical_constraints": {
+      "type": "object",
+      "description": "技术约束：技术栈、部署环境、第三方集成等"
+    }
+  },
+  "required": ["product_name", "product_goal", "target_users", "platform", "mvp_features"]
 }
