@@ -1,5 +1,35 @@
+# 环境变量与密钥（严禁入库）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Python
 __pycache__/
 *.py[cod]
 .venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
 node_modules/
-.env
+dist/
+dist-ssr/
+*.local
+
+# 运行时产物
+*.log
+logs/
+*.sqlite
+*.sqlite3
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
