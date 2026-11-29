@@ -18,8 +18,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(conversation_router, prefix="/api")
-app.include_router(config_router, prefix="/api")
+app.include_router(conversation_router)
+app.include_router(config_router)
 app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "core" / "static"), name="static")
 
 
