@@ -1,0 +1,19 @@
+{
+  "product_name": "灵感罐头",
+  "one_liner": "帮独立设计师把碎片灵感整理成可执行的设计任务",
+  "problem_statement": "设计师的灵感散落在聊天记录、截图和笔记里，难以检索，也难以转化为具体行动。",
+  "target_users": "独立设计师、3 人以下的小型设计工作室",
+  "core_features": "灵感速记\n标签与全文检索\n灵感转任务\n每周灵感回顾",
+  "platform": "Web 网页",
+  "need_login": "需要登录",
+  "need_database": "需要数据库",
+  "page_count": "4–8 页（小型产品）",
+  "page_style": "极简现代（留白、克制用色）",
+  "tech_stack": "React + Node.js + PostgreSQL",
+  "data_entities": "灵感：标题、内容、标签、来源链接、创建时间；任务：标题、关联灵感、状态、截止时间",
+  "roles_permissions": "普通用户：管理自己的灵感与任务；管理员：管理用户与内容审核",
+  "integrations": "",
+  "deployment_environment": "自有云服务器部署",
+  "main_flow": "登录 → 记录灵感 → 打标签 → 转为任务 → 每周回顾",
+  "out_of_scope": "不做移动端 App，不做多人实时协作"
+}
