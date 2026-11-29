@@ -5,9 +5,16 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from api.schemas import MessageRequest
+from api.schemas import (
+    ApiDocsStreamRequest,
+    MessageRequest,
+    OptimizeDocumentRequest,
+    PrdStreamRequest,
+    PromptsStreamRequest,
+)
 from core.config import BASE_DIR
 from models.form import FormSubmission, QuestionsConfig
+from services import document_service
 from services.conversation_service import get_conversation_service
 
 router = APIRouter(prefix="/api/conversation", tags=["conversation"])
@@ -38,6 +45,20 @@ def _sse_response(events: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
     )
 
 
+async def _document_event_stream(
+    chunks: AsyncIterator[str],
+    failure_label: str = "文档生成失败",
+) -> AsyncIterator[dict[str, Any]]:
+    """把文档服务的纯文本增量包装为 chunk / done / error 事件流。"""
+    try:
+        async for delta in chunks:
+            yield {"event": "chunk", "data": {"content": delta}}
+    except Exception as exc:
+        yield {"event": "error", "data": {"message": f"{failure_label}：{exc}"}}
+        return
+    yield {"event": "done", "data": {}}
+
+
 @router.get("/questions", response_model=QuestionsConfig, response_model_exclude_none=True)
 async def get_questions() -> QuestionsConfig:
     return QuestionsConfig.model_validate_json(QUESTIONS_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -57,6 +78,55 @@ async def continue_conversation_stream(payload: MessageRequest) -> StreamingResp
     if not service.started:
         raise HTTPException(status_code=409, detail="对话尚未开始，请先调用 /start-stream")
     return _sse_response(service.continue_conversation_stream(payload.content))
+
+
+@router.post("/generate-prd-stream")
+async def generate_prd_stream(payload: PrdStreamRequest) -> StreamingResponse:
+    """基于表单答案与项目汇总流式生成 PRD（chunk / done / error）。"""
+    chunks = document_service.generate_prd_stream(
+        form_answers=payload.form_answers,
+        project_summary=payload.project_summary,
+        conversation_summary=payload.conversation_summary,
+        supplementary_requirements=payload.supplementary_requirements,
+    )
+    return _sse_response(_document_event_stream(chunks))
+
+
+@router.post("/generate-api-docs-stream")
+async def generate_api_docs_stream(payload: ApiDocsStreamRequest) -> StreamingResponse:
+    """基于已审核 PRD 流式生成接口文档（chunk / done / error）。"""
+    chunks = document_service.generate_api_docs_stream(
+        form_answers=payload.form_answers,
+        project_summary=payload.project_summary,
+        prd_content=payload.prd_content,
+        conversation_summary=payload.conversation_summary,
+        supplementary_requirements=payload.supplementary_requirements,
+    )
+    return _sse_response(_document_event_stream(chunks))
+
+
+@router.post("/generate-prompts-stream")
+async def generate_prompts_stream(payload: PromptsStreamRequest) -> StreamingResponse:
+    """基于已审核 PRD 与接口文档流式生成提示词套件（chunk / done / error）。"""
+    chunks = document_service.generate_prompts_stream(
+        form_answers=payload.form_answers,
+        project_summary=payload.project_summary,
+        prd_content=payload.prd_content,
+        interface_doc_content=payload.interface_doc_content,
+        conversation_summary=payload.conversation_summary,
+        supplementary_requirements=payload.supplementary_requirements,
+    )
+    return _sse_response(_document_event_stream(chunks))
+
+
+@router.post("/optimize-document-stream")
+async def optimize_document_stream(payload: OptimizeDocumentRequest) -> StreamingResponse:
+    """按指令局部修改文档并流式返回完整正文（chunk / done / error）。"""
+    chunks = document_service.optimize_document_stream(
+        document_content=payload.document_content,
+        instruction=payload.instruction,
+    )
+    return _sse_response(_document_event_stream(chunks, failure_label="文档优化失败"))
 
 
 @router.post("/summary")
