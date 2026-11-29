@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
 const PLATFORMS = ['网页应用', '微信小程序', 'App', 'CLI']
@@ -288,7 +288,12 @@ export default function AppV2() {
     tech: false,
     constraints: false,
   })
-  const [payload, setPayload] = useState<StructuredFormPayload | null>(null)
+  const [showPreview, setShowPreview] = useState(false)
+
+  const previewJson = useMemo(
+    () => JSON.stringify(buildPayload(values), null, 2),
+    [values],
+  )
 
   const toggleSection = (id: BlockId) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -314,10 +319,10 @@ export default function AppV2() {
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) {
       setOpenSections((prev) => ({ ...prev, product: true }))
-      setPayload(null)
+      setShowPreview(false)
       return
     }
-    setPayload(buildPayload(values))
+    setShowPreview(true)
   }
 
   return (
@@ -519,23 +524,33 @@ export default function AppV2() {
             />
           </FormSection>
 
-          <button
-            type="submit"
-            className="w-full rounded-lg bg-primary-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800"
-          >
-            提交
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="flex-1 rounded-lg bg-primary-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800"
+            >
+              提交
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPreview((s) => !s)}
+              aria-expanded={showPreview}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+            >
+              {showPreview ? '关闭' : '查看 JSON 预览'}
+            </button>
+          </div>
         </form>
 
-        {payload && (
+        {showPreview && (
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <h2 className="text-base font-semibold text-slate-900">提交结果（Schema 对齐预览）</h2>
+            <h2 className="text-base font-semibold text-slate-900">JSON 预览</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              与 field-schema.json 对齐；schema 未定义的录入项放入 key_interactions 与
-              non_functional / scope 扩展字段。
+              实时反映表单内容，与 field-schema.json 对齐；schema 未定义的录入项放入
+              key_interactions 与 non_functional / scope 扩展字段。
             </p>
-            <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
-              {JSON.stringify(payload, null, 2)}
+            <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-slate-900 p-4 font-mono text-xs leading-relaxed text-slate-100">
+              {previewJson}
             </pre>
           </section>
         )}
