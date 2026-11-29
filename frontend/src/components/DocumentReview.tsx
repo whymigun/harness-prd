@@ -17,6 +17,7 @@ interface DocumentReviewProps {
   content: string
   streamingContent?: string
   status: DocumentReviewStatus
+  generatingLabel?: string
   onChange?: (content: string) => void
   onOptimize?: (instruction: string) => void
   actions?: DocumentAction[]
@@ -63,6 +64,7 @@ export default function DocumentReview({
   content,
   streamingContent = '',
   status,
+  generatingLabel,
   onChange,
   onOptimize,
   actions = [],
@@ -117,7 +119,7 @@ export default function DocumentReview({
             }`}
           >
             {generating && <Loader2 className="h-3 w-3 animate-spin" />}
-            {generating ? '生成中' : '可编辑'}
+            {generating ? (generatingLabel ?? '生成中') : '可编辑'}
           </span>
         </div>
         <button

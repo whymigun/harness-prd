@@ -19,6 +19,10 @@ export interface StreamHandlers {
   onDone?: (message: ChatMessage) => void
   /** 服务端返回 error 事件；未提供时抛出异常 */
   onError?: (message: string) => void
+  /** 服务端 stage 事件（如双智能体生成阶段），payload 为原始对象 */
+  onStage?: (payload: Record<string, unknown>) => void
+  /** 服务端 review 事件（如双智能体审核结论），payload 为原始对象 */
+  onReview?: (payload: Record<string, unknown>) => void
 }
 
 export interface ConversationStreamOptions extends StreamHandlers {
@@ -60,6 +64,10 @@ function handleEventBlock(block: string, handlers: StreamHandlers): void {
     if (typeof payload.content === 'string') handlers.onChunk(payload.content)
   } else if (eventName === 'done') {
     if (payload.message) handlers.onDone?.(payload.message as ChatMessage)
+  } else if (eventName === 'stage') {
+    handlers.onStage?.(payload)
+  } else if (eventName === 'review') {
+    handlers.onReview?.(payload)
   } else if (eventName === 'error') {
     const text = typeof payload.message === 'string' ? payload.message : '对话生成失败'
     if (handlers.onError) {
@@ -135,6 +143,8 @@ async function postSseStream(
     },
     onDone: handlers.onDone,
     onError: handlers.onError,
+    onStage: handlers.onStage,
+    onReview: handlers.onReview,
   })
   return fullContent
 }
@@ -272,6 +282,93 @@ export async function generatePrdStream(
   handlers: DocumentStreamOptions,
 ): Promise<string> {
   return postSseStream('/api/conversation/generate-prd-stream', payload, handlers)
+}
+
+export type PrdGenerationStage = 'writing' | 'reviewing' | 'rewriting' | 'done'
+
+export interface PrdStageEvent {
+  stage: PrdGenerationStage
+  message?: string
+}
+
+export interface PrdReviewIssue {
+  section: string
+  problem: string
+  suggestion: string
+}
+
+export interface PrdReviewEvent {
+  round: number
+  passed: boolean
+  issues: PrdReviewIssue[]
+}
+
+export interface PrdDualAgentRequest {
+  requirements_summary: object
+  conversation_history: { role: 'user' | 'assistant'; content: string }[]
+}
+
+export interface PrdDualAgentHandlers {
+  onChunk: (content: string) => void
+  /** 生成阶段变化（writing / reviewing / rewriting / done） */
+  onStage?: (event: PrdStageEvent) => void
+  /** 每轮审核结论 */
+  onReview?: (event: PrdReviewEvent) => void
+  onError?: (message: string) => void
+  signal?: AbortSignal
+}
+
+const PRD_GENERATION_STAGES: PrdGenerationStage[] = ['writing', 'reviewing', 'rewriting', 'done']
+
+/**
+ * 双智能体生成 PRD（Writer 初稿 + Review 审核，有问题自动重写）。
+ * 重写开始时服务端会从头重放正文：返回的完整文本只保留最后一稿。
+ */
+export async function generatePrdDualAgentStream(
+  payload: PrdDualAgentRequest,
+  handlers: PrdDualAgentHandlers,
+): Promise<string> {
+  const response = await fetch('/api/conversation/generate-prd-dual-agent-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: handlers.signal,
+  })
+  let content = ''
+  await readStream(response, {
+    onChunk: (delta) => {
+      content += delta
+      handlers.onChunk(delta)
+    },
+    onStage: (raw) => {
+      const stage = raw.stage
+      if (typeof stage !== 'string' || !PRD_GENERATION_STAGES.includes(stage as PrdGenerationStage)) {
+        return
+      }
+      if (stage === 'writing' || stage === 'rewriting') content = ''
+      handlers.onStage?.({
+        stage: stage as PrdGenerationStage,
+        message: typeof raw.message === 'string' ? raw.message : undefined,
+      })
+    },
+    onReview: (raw) => {
+      if (typeof raw.round !== 'number' || !Array.isArray(raw.issues)) return
+      const issues: PrdReviewIssue[] = []
+      for (const item of raw.issues) {
+        if (typeof item !== 'object' || item === null) continue
+        const record = item as Record<string, unknown>
+        if (typeof record.problem !== 'string') continue
+        issues.push({
+          section: typeof record.section === 'string' ? record.section : '',
+          problem: record.problem,
+          suggestion: typeof record.suggestion === 'string' ? record.suggestion : '',
+        })
+      }
+      handlers.onReview?.({ round: raw.round, passed: raw.passed === true, issues })
+    },
+    onError: handlers.onError,
+  })
+  return content
 }
 
 /** 生成接口文档；Promise 结束时返回完整文档文本。 */
