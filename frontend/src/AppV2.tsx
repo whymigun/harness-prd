@@ -7,7 +7,7 @@ import SummaryDiffPanel from './components/SummaryDiffPanel'
 import {
   continueConversationStream,
   generateApiDocsStream,
-  generatePrdStream,
+  generatePrdDualAgentStream,
   retrieveApiDocsRagHits,
   startClarificationStream,
   syncSummaryFromConversation,
@@ -254,6 +254,14 @@ function formatConversationSummary(messages: ChatMessage[]): string {
 
 type PrdPhase = 'idle' | 'syncing' | 'diff' | 'generating'
 
+type PrdGenerationStage = 'idle' | 'writing' | 'reviewing' | 'rewriting' | 'done'
+
+const PRD_STAGE_TEXT: Record<'writing' | 'reviewing' | 'rewriting', string> = {
+  writing: '正在生成初稿…',
+  reviewing: '正在审核…',
+  rewriting: '正在重写…',
+}
+
 type ApiDocsPhase = 'idle' | 'retrieving' | 'confirm' | 'generating'
 
 interface TextFieldProps {
@@ -412,6 +420,8 @@ export default function AppV2() {
   const [prdError, setPrdError] = useState<string | null>(null)
   const [generationNote, setGenerationNote] = useState<string | null>(null)
   const [prdSummary, setPrdSummary] = useState<RequirementsSummary | null>(null)
+  const [prdGenerationStage, setPrdGenerationStage] = useState<PrdGenerationStage>('idle')
+  const [prdStageMessage, setPrdStageMessage] = useState<string | null>(null)
   const [apiDocsPhase, setApiDocsPhase] = useState<ApiDocsPhase>('idle')
   const [ragHits, setRagHits] = useState<RagHit[]>([])
   const [ragError, setRagError] = useState<string | null>(null)
@@ -569,6 +579,8 @@ export default function AppV2() {
     setPrdError(null)
     setGenerationNote(note)
     setPrdSummary(summary)
+    setPrdGenerationStage('idle')
+    setPrdStageMessage(null)
     setApiDocsPhase('idle')
     setRagHits([])
     setRagError(null)
@@ -576,19 +588,25 @@ export default function AppV2() {
     setApiDocsError(null)
     setApiDocsNote(null)
     try {
-      await generatePrdStream(
+      await generatePrdDualAgentStream(
         {
-          form_answers: formatSummaryAnswers(summary),
-          project_summary: JSON.stringify(summary, null, 2),
-          conversation_summary: formatConversationSummary(clarificationMessages),
+          requirements_summary: summary,
+          conversation_history: toConversationHistory(clarificationMessages),
         },
         {
           onChunk: (delta) => setPrdContent((prev) => prev + delta),
+          onStage: (event) => {
+            setPrdGenerationStage(event.stage)
+            setPrdStageMessage(event.message ?? null)
+            if (event.stage === 'writing' || event.stage === 'rewriting') setPrdContent('')
+          },
           onError: (message) => setPrdError(message),
         },
       )
     } catch (err) {
       setPrdError(err instanceof Error ? err.message : 'PRD 生成失败')
+      setPrdGenerationStage('idle')
+      setPrdStageMessage(null)
     } finally {
       setPrdPhase('idle')
     }
@@ -1064,6 +1082,14 @@ export default function AppV2() {
               content={prdContent}
               streamingContent={prdPhase === 'generating' ? prdContent : ''}
               status={prdPhase === 'generating' ? 'generating' : 'ready'}
+              generatingLabel={
+                prdPhase === 'generating' && prdGenerationStage !== 'idle'
+                  ? (prdStageMessage ??
+                    (prdGenerationStage === 'done'
+                      ? '生成完成'
+                      : PRD_STAGE_TEXT[prdGenerationStage]))
+                  : undefined
+              }
               actions={
                 prdPhase === 'idle' && prdContent.trim()
                   ? [
