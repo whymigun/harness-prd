@@ -171,6 +171,34 @@ export interface SyncSummaryRequest {
   conversation_history: { role: 'user' | 'assistant'; content: string }[]
 }
 
+/** POST JSON 并解析为对象；失败时抛出服务端 detail 或状态码提示。 */
+async function postJson(
+  url: string,
+  body: unknown,
+  invalidShapeMessage: string,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    let detail = `请求失败（HTTP ${response.status}）`
+    try {
+      const payload = (await response.json()) as { detail?: unknown }
+      if (typeof payload.detail === 'string') detail = payload.detail
+    } catch {
+      // 响应体不是 JSON 时沿用状态码提示
+    }
+    throw new Error(detail)
+  }
+  const data: unknown = await response.json().catch(() => null)
+  if (typeof data !== 'object' || data === null) {
+    throw new Error(invalidShapeMessage)
+  }
+  return data as Record<string, unknown>
+}
+
 /**
  * 基于对话历史回填结构化需求摘要；返回与原结构一致的完整摘要。
  * 走 fetch（非 axios）：LLM 回填耗时可能远超 axios 实例的 15s 超时。
@@ -178,26 +206,44 @@ export interface SyncSummaryRequest {
 export async function syncSummaryFromConversation(
   payload: SyncSummaryRequest,
 ): Promise<Record<string, unknown>> {
-  const response = await fetch('/api/conversation/sync-summary-from-conversation', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-  if (!response.ok) {
-    let detail = `请求失败（HTTP ${response.status}）`
-    try {
-      const body = (await response.json()) as { detail?: unknown }
-      if (typeof body.detail === 'string') detail = body.detail
-    } catch {
-      // 响应体不是 JSON 时沿用状态码提示
-    }
-    throw new Error(detail)
-  }
-  const data = (await response.json()) as { requirements_summary?: unknown }
+  const data = await postJson(
+    '/api/conversation/sync-summary-from-conversation',
+    payload,
+    '回填接口返回格式不正确',
+  )
   if (!data.requirements_summary || typeof data.requirements_summary !== 'object') {
     throw new Error('回填接口返回格式不正确')
   }
   return data.requirements_summary as Record<string, unknown>
+}
+
+export interface RagHit {
+  id: string
+  source: string
+  title: string
+  content: string
+  score?: number
+  reason?: string | null
+}
+
+export interface ApiDocsRagRequest {
+  prd_content: string
+  conversation_history: { role: 'user' | 'assistant'; content: string }[]
+}
+
+/** 按 PRD + 对话历史检索相关规范与历史接口示例（后端做词法粗筛 + LLM 精排，耗时十秒级）。 */
+export async function retrieveApiDocsRagHits(
+  payload: ApiDocsRagRequest,
+): Promise<RagHit[]> {
+  const data = await postJson(
+    '/api/conversation/retrieve-api-docs-rag',
+    payload,
+    '检索接口返回格式不正确',
+  )
+  if (!Array.isArray(data.hits)) {
+    throw new Error('检索接口返回格式不正确')
+  }
+  return data.hits as RagHit[]
 }
 
 export interface PrdStreamRequest {
