@@ -25,6 +25,14 @@ export interface ConversationStreamOptions extends StreamHandlers {
   signal?: AbortSignal
 }
 
+export interface DocumentStreamOptions {
+  /** 收到一段增量文本 */
+  onChunk: (content: string) => void
+  /** 服务端返回 error 事件；未提供时抛出异常 */
+  onError?: (message: string) => void
+  signal?: AbortSignal
+}
+
 function handleEventBlock(block: string, handlers: StreamHandlers): void {
   let eventName = 'message'
   const dataLines: string[] = []
@@ -107,28 +115,92 @@ export async function readStream(
   }
 }
 
+/** POST 并消费 SSE 响应；返回所有 chunk 拼接的完整文本。 */
+async function postSseStream(
+  url: string,
+  body: unknown,
+  handlers: StreamHandlers & { signal?: AbortSignal },
+): Promise<string> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: handlers.signal,
+  })
+  let fullContent = ''
+  await readStream(response, {
+    onChunk: (content) => {
+      fullContent += content
+      handlers.onChunk(content)
+    },
+    onDone: handlers.onDone,
+    onError: handlers.onError,
+  })
+  return fullContent
+}
+
 export async function startConversationStream(
   formData: Record<string, string>,
   handlers: ConversationStreamOptions,
 ): Promise<void> {
-  const response = await fetch('/api/conversation/start-stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(formData),
-    signal: handlers.signal,
-  })
-  await readStream(response, handlers)
+  await postSseStream('/api/conversation/start-stream', formData, handlers)
 }
 
 export async function continueConversationStream(
   content: string,
   handlers: ConversationStreamOptions,
 ): Promise<void> {
-  const response = await fetch('/api/conversation/continue-stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content }),
-    signal: handlers.signal,
-  })
-  await readStream(response, handlers)
+  await postSseStream('/api/conversation/continue-stream', { content }, handlers)
+}
+
+export interface PrdStreamRequest {
+  form_answers: string
+  project_summary: string
+  conversation_summary?: string
+  supplementary_requirements?: string
+}
+
+export interface ApiDocsStreamRequest extends PrdStreamRequest {
+  prd_content: string
+}
+
+export interface PromptsStreamRequest extends ApiDocsStreamRequest {
+  interface_doc_content: string
+}
+
+export interface OptimizeDocumentRequest {
+  document_content: string
+  instruction: string
+}
+
+/** 生成 PRD；Promise 结束时返回完整文档文本。 */
+export async function generatePrdStream(
+  payload: PrdStreamRequest,
+  handlers: DocumentStreamOptions,
+): Promise<string> {
+  return postSseStream('/api/conversation/generate-prd-stream', payload, handlers)
+}
+
+/** 生成接口文档；Promise 结束时返回完整文档文本。 */
+export async function generateApiDocsStream(
+  payload: ApiDocsStreamRequest,
+  handlers: DocumentStreamOptions,
+): Promise<string> {
+  return postSseStream('/api/conversation/generate-api-docs-stream', payload, handlers)
+}
+
+/** 生成提示词套件；Promise 结束时返回完整文本。 */
+export async function generatePromptsStream(
+  payload: PromptsStreamRequest,
+  handlers: DocumentStreamOptions,
+): Promise<string> {
+  return postSseStream('/api/conversation/generate-prompts-stream', payload, handlers)
+}
+
+/** 按修改指令优化文档；Promise 结束时返回修改后的完整文本。 */
+export async function optimizeDocumentStream(
+  payload: OptimizeDocumentRequest,
+  handlers: DocumentStreamOptions,
+): Promise<string> {
+  return postSseStream('/api/conversation/optimize-document-stream', payload, handlers)
 }
