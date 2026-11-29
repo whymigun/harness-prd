@@ -2,13 +2,17 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
 import DocumentReview from './components/DocumentReview'
+import RagHitsPanel from './components/RagHitsPanel'
 import SummaryDiffPanel from './components/SummaryDiffPanel'
 import {
   continueConversationStream,
+  generateApiDocsStream,
   generatePrdStream,
+  retrieveApiDocsRagHits,
   startClarificationStream,
   syncSummaryFromConversation,
 } from './services/api'
+import type { RagHit } from './services/api'
 import type { ChatMessage } from './types'
 import { diffSummary, type SummaryDiffItem } from './utils/summaryDiff'
 
@@ -250,6 +254,8 @@ function formatConversationSummary(messages: ChatMessage[]): string {
 
 type PrdPhase = 'idle' | 'syncing' | 'diff' | 'generating'
 
+type ApiDocsPhase = 'idle' | 'retrieving' | 'confirm' | 'generating'
+
 interface TextFieldProps {
   id: keyof StructuredFormValues
   label: string
@@ -405,6 +411,13 @@ export default function AppV2() {
   const [prdContent, setPrdContent] = useState('')
   const [prdError, setPrdError] = useState<string | null>(null)
   const [generationNote, setGenerationNote] = useState<string | null>(null)
+  const [prdSummary, setPrdSummary] = useState<RequirementsSummary | null>(null)
+  const [apiDocsPhase, setApiDocsPhase] = useState<ApiDocsPhase>('idle')
+  const [ragHits, setRagHits] = useState<RagHit[]>([])
+  const [ragError, setRagError] = useState<string | null>(null)
+  const [apiDocsContent, setApiDocsContent] = useState('')
+  const [apiDocsError, setApiDocsError] = useState<string | null>(null)
+  const [apiDocsNote, setApiDocsNote] = useState<string | null>(null)
 
   const previewJson = useMemo(
     () => JSON.stringify(buildRequirementsSummary(values), null, 2),
@@ -555,6 +568,13 @@ export default function AppV2() {
     setPrdContent('')
     setPrdError(null)
     setGenerationNote(note)
+    setPrdSummary(summary)
+    setApiDocsPhase('idle')
+    setRagHits([])
+    setRagError(null)
+    setApiDocsContent('')
+    setApiDocsError(null)
+    setApiDocsNote(null)
     try {
       await generatePrdStream(
         {
@@ -576,7 +596,7 @@ export default function AppV2() {
 
   /** 生成 PRD：校验 → 回填摘要 → 有变更则进入确认；无变更直接生成。 */
   const handlePreparePrd = async () => {
-    if (prdPhase !== 'idle' || clarificationStreaming) return
+    if (prdPhase !== 'idle' || apiDocsPhase !== 'idle' || clarificationStreaming) return
     if (!applyErrors(collectErrors())) return
     setSyncError(null)
     setPrdPhase('syncing')
@@ -614,6 +634,67 @@ export default function AppV2() {
     setPrdPhase('idle')
   }
 
+  const startApiDocsGeneration = async (note: string) => {
+    setApiDocsPhase('generating')
+    setApiDocsContent('')
+    setApiDocsError(null)
+    setApiDocsNote(note)
+    const summary = prdSummary ?? buildRequirementsSummary(values)
+    try {
+      await generateApiDocsStream(
+        {
+          form_answers: formatSummaryAnswers(summary),
+          project_summary: JSON.stringify(summary, null, 2),
+          prd_content: prdContent,
+          conversation_summary: formatConversationSummary(clarificationMessages),
+        },
+        {
+          onChunk: (delta) => setApiDocsContent((prev) => prev + delta),
+          onError: (message) => setApiDocsError(message),
+        },
+      )
+    } catch (err) {
+      setApiDocsError(err instanceof Error ? err.message : '接口文档生成失败')
+    } finally {
+      setApiDocsPhase('idle')
+    }
+  }
+
+  /** 生成接口文档：先检索规范与历史示例，展示确认；无命中直接生成。 */
+  const handlePrepareApiDocs = async () => {
+    if (apiDocsPhase !== 'idle' || prdPhase !== 'idle' || clarificationStreaming) return
+    if (!prdContent.trim()) return
+    setRagError(null)
+    setApiDocsError(null)
+    setApiDocsPhase('retrieving')
+    try {
+      const hits = await retrieveApiDocsRagHits({
+        prd_content: prdContent,
+        conversation_history: toConversationHistory(clarificationMessages),
+      })
+      if (hits.length === 0) {
+        await startApiDocsGeneration('未检索到相关规范或历史示例，直接生成接口文档。')
+        return
+      }
+      setRagHits(hits)
+      setApiDocsPhase('confirm')
+    } catch (err) {
+      setRagError(err instanceof Error ? err.message : '规范检索失败')
+      setApiDocsPhase('idle')
+    }
+  }
+
+  const handleConfirmRag = () => {
+    if (apiDocsPhase !== 'confirm') return
+    setRagHits([])
+    void startApiDocsGeneration('已结合确认的规范与历史示例生成接口文档。')
+  }
+
+  const handleCancelRag = () => {
+    setRagHits([])
+    setApiDocsPhase('idle')
+  }
+
   const prdButtonLabel =
     prdPhase === 'syncing'
       ? '正在回填摘要…'
@@ -622,6 +703,15 @@ export default function AppV2() {
         : prdPhase === 'generating'
           ? '正在生成 PRD…'
           : '生成 PRD'
+
+  const apiDocsButtonLabel =
+    apiDocsPhase === 'retrieving'
+      ? '正在检索相关规范…'
+      : apiDocsPhase === 'confirm'
+        ? '等待确认参考内容'
+        : apiDocsPhase === 'generating'
+          ? '正在生成接口文档…'
+          : '生成接口文档'
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -931,7 +1021,7 @@ export default function AppV2() {
             <button
               type="button"
               onClick={() => void handlePreparePrd()}
-              disabled={prdPhase !== 'idle' || clarificationStreaming}
+              disabled={prdPhase !== 'idle' || apiDocsPhase !== 'idle' || clarificationStreaming}
               className="shrink-0 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {prdButtonLabel}
@@ -974,6 +1064,49 @@ export default function AppV2() {
               content={prdContent}
               streamingContent={prdPhase === 'generating' ? prdContent : ''}
               status={prdPhase === 'generating' ? 'generating' : 'ready'}
+              actions={
+                prdPhase === 'idle' && prdContent.trim()
+                  ? [
+                      {
+                        label: apiDocsButtonLabel,
+                        variant: 'primary',
+                        disabled: apiDocsPhase !== 'idle' || clarificationStreaming,
+                        onClick: () => void handlePrepareApiDocs(),
+                      },
+                    ]
+                  : undefined
+              }
+            />
+          </div>
+        )}
+
+        {ragError && (
+          <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+            {ragError}
+          </p>
+        )}
+
+        {apiDocsPhase === 'confirm' && (
+          <RagHitsPanel
+            hits={ragHits}
+            onConfirm={handleConfirmRag}
+            onCancel={handleCancelRag}
+          />
+        )}
+
+        {(apiDocsPhase === 'generating' || apiDocsContent || apiDocsError) && (
+          <div className="mt-6">
+            {apiDocsNote && <p className="mb-2 text-xs text-slate-400">{apiDocsNote}</p>}
+            {apiDocsError && (
+              <p className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+                {apiDocsError}
+              </p>
+            )}
+            <DocumentReview
+              title="接口文档草稿"
+              content={apiDocsContent}
+              streamingContent={apiDocsPhase === 'generating' ? apiDocsContent : ''}
+              status={apiDocsPhase === 'generating' ? 'generating' : 'ready'}
             />
           </div>
         )}
