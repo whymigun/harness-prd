@@ -1,19 +1,34 @@
 import { useEffect, useState } from 'react'
-import { Check, Loader2 } from 'lucide-react'
+import { Check, Loader2, Sparkles } from 'lucide-react'
 
 import ChatInput from './components/ChatInput'
+import DocumentReview, { type DocumentAction } from './components/DocumentReview'
 import FormStep, { type FormValues } from './components/FormStep'
 import MessageList from './components/MessageList'
 import {
   continueConversationStream,
+  generateApiDocsStream,
+  generatePrdStream,
+  generatePromptsStream,
   getQuestions,
+  optimizeDocumentStream,
   startConversationStream,
 } from './services/api'
-import { STEPS, type ChatMessage, type QuestionsConfig, type ViewState } from './types'
+import {
+  STEPS,
+  type ChatMessage,
+  type QuestionConfig,
+  type QuestionsConfig,
+  type ViewState,
+} from './types'
 
 const STORAGE_KEY = 'harness_form_data'
 const MESSAGES_KEY = 'harness_messages'
 const CONVERSATION_KEY = 'harness_conversation_id'
+const VIEW_STATE_KEY = 'harness_view_state'
+const PRD_CONTENT_KEY = 'harness_prd_content'
+const API_DOCS_CONTENT_KEY = 'harness_api_docs_content'
+const PROMPTS_CONTENT_KEY = 'harness_prompts_content'
 
 const VIEW_STEP_INDEX: Record<ViewState, number> = {
   form: 0,
@@ -25,6 +40,29 @@ const VIEW_STEP_INDEX: Record<ViewState, number> = {
   'generating-prompts': 4,
   'review-prompts': 4,
   done: STEPS.length,
+}
+
+type DocumentKind = 'prd' | 'apiDocs' | 'prompts'
+
+const DOCUMENT_VIEWS: Record<
+  DocumentKind,
+  { title: string; generating: ViewState; review: ViewState }
+> = {
+  prd: {
+    title: '产品需求文档（PRD）',
+    generating: 'generating-prd',
+    review: 'review-prd',
+  },
+  apiDocs: {
+    title: '接口文档',
+    generating: 'generating-api-docs',
+    review: 'review-api-docs',
+  },
+  prompts: {
+    title: '提示词套件',
+    generating: 'generating-prompts',
+    review: 'review-prompts',
+  },
 }
 
 function loadStoredValues(): FormValues {
@@ -60,6 +98,46 @@ function loadStoredMessages(): ChatMessage[] {
     // 本地缓存损坏时从空对话开始
   }
   return []
+}
+
+function loadStoredText(key: string): string {
+  return localStorage.getItem(key) ?? ''
+}
+
+function loadInitialViewState(): ViewState {
+  const stored = localStorage.getItem(VIEW_STATE_KEY)
+  const prd = loadStoredText(PRD_CONTENT_KEY)
+  const apiDocs = loadStoredText(API_DOCS_CONTENT_KEY)
+  const prompts = loadStoredText(PROMPTS_CONTENT_KEY)
+  if (stored === 'done' && prompts) return 'done'
+  if (stored === 'review-prompts' && prompts) return 'review-prompts'
+  if (stored === 'review-api-docs' && apiDocs) return 'review-api-docs'
+  if (stored === 'review-prd' && prd) return 'review-prd'
+  const hasConversation =
+    loadStoredMessages().length > 0 && Boolean(localStorage.getItem(CONVERSATION_KEY))
+  return hasConversation ? 'chatting' : 'form'
+}
+
+function formatFormAnswers(questions: QuestionsConfig, formData: FormValues): string {
+  const format = (question: QuestionConfig): string => {
+    const answer = (formData[question.id] ?? '').trim()
+    return answer ? `${question.label}：${answer}` : ''
+  }
+  const base = questions.base_questions.map(format).filter(Boolean)
+  const advanced = questions.advanced_questions.map(format).filter(Boolean)
+  if (advanced.length === 0) advanced.push('高级问题未回答')
+  return [...base, ...advanced].join('\n')
+}
+
+/** 汇总生成接口尚未实现，暂以表单答案 + 对话记录组装需求基线。 */
+function buildProjectSummary(formAnswers: string, messages: ChatMessage[]): string {
+  const transcript = messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => `${message.role === 'user' ? '用户' : 'AI'}：${message.content}`)
+    .join('\n\n')
+  const sections = [`## 表单信息\n\n${formAnswers}`]
+  if (transcript) sections.push(`## 对话记录（补充信息）\n\n${transcript}`)
+  return sections.join('\n\n')
 }
 
 function errorMessage(error: unknown): string {
@@ -126,11 +204,7 @@ function StepProgress({ viewState }: { viewState: ViewState }) {
 }
 
 function App() {
-  const [viewState, setViewState] = useState<ViewState>(() =>
-    loadStoredMessages().length > 0 && localStorage.getItem(CONVERSATION_KEY)
-      ? 'chatting'
-      : 'form',
-  )
+  const [viewState, setViewState] = useState<ViewState>(loadInitialViewState)
   const [questions, setQuestions] = useState<QuestionsConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -143,6 +217,17 @@ function App() {
   const [streamingContent, setStreamingContent] = useState('')
   const [isStreaming, setIsStreaming] = useState(false)
   const [chatError, setChatError] = useState('')
+
+  const [prdContent, setPrdContent] = useState(() => loadStoredText(PRD_CONTENT_KEY))
+  const [apiDocsContent, setApiDocsContent] = useState(() =>
+    loadStoredText(API_DOCS_CONTENT_KEY),
+  )
+  const [promptsContent, setPromptsContent] = useState(() =>
+    loadStoredText(PROMPTS_CONTENT_KEY),
+  )
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [docStreamingContent, setDocStreamingContent] = useState('')
+  const [docError, setDocError] = useState('')
 
   useEffect(() => {
     getQuestions()
@@ -172,6 +257,25 @@ function App() {
     }
   }, [conversationId])
 
+  useEffect(() => {
+    localStorage.setItem(PRD_CONTENT_KEY, prdContent)
+  }, [prdContent])
+
+  useEffect(() => {
+    localStorage.setItem(API_DOCS_CONTENT_KEY, apiDocsContent)
+  }, [apiDocsContent])
+
+  useEffect(() => {
+    localStorage.setItem(PROMPTS_CONTENT_KEY, promptsContent)
+  }, [promptsContent])
+
+  useEffect(() => {
+    // 生成中不落地，刷新后按生成前状态回滚（§13.9）
+    if (!viewState.startsWith('generating')) {
+      localStorage.setItem(VIEW_STATE_KEY, viewState)
+    }
+  }, [viewState])
+
   const streamHandlers = {
     onChunk: (content: string) => {
       setStreamingContent((prev) => prev + content)
@@ -193,7 +297,7 @@ function App() {
   }
 
   const handleStartConversation = async () => {
-    if (isStreaming || !questions) return
+    if (isStreaming || isGenerating || !questions) return
 
     const hasUnanswered = [
       ...questions.base_questions,
@@ -204,6 +308,11 @@ function App() {
     setMessages([])
     setStreamingContent('')
     setChatError('')
+    setDocError('')
+    setDocStreamingContent('')
+    setPrdContent('')
+    setApiDocsContent('')
+    setPromptsContent('')
     setConversationId(crypto.randomUUID())
     setViewState('chatting')
     setIsStreaming(true)
@@ -218,7 +327,7 @@ function App() {
   }
 
   const handleSendMessage = async (content: string) => {
-    if (isStreaming) return
+    if (isStreaming || isGenerating) return
 
     setChatError('')
     setMessages((prev) => [...prev, { role: 'user', content }])
@@ -239,16 +348,187 @@ function App() {
     setConversationId(null)
     setStreamingContent('')
     setChatError('')
+    setDocError('')
+    setDocStreamingContent('')
+    setPrdContent('')
+    setApiDocsContent('')
+    setPromptsContent('')
     setIsStreaming(false)
     setViewState('form')
   }
 
-  const currentStepLabel =
-    STEPS[Math.min(VIEW_STEP_INDEX[viewState], STEPS.length - 1)].label
+  const docHandlers = {
+    onChunk: (content: string) => {
+      setDocStreamingContent((prev) => prev + content)
+    },
+  }
+
+  const buildGenerationContext = () => {
+    if (!questions) return null
+    const formAnswers = formatFormAnswers(questions, formData)
+    return {
+      form_answers: formAnswers,
+      project_summary: buildProjectSummary(formAnswers, messages),
+    }
+  }
+
+  const setDocumentContent = (kind: DocumentKind, content: string) => {
+    if (kind === 'prd') setPrdContent(content)
+    else if (kind === 'apiDocs') setApiDocsContent(content)
+    else setPromptsContent(content)
+  }
+
+  const getDocumentContent = (kind: DocumentKind): string =>
+    kind === 'prd' ? prdContent : kind === 'apiDocs' ? apiDocsContent : promptsContent
+
+  const runDocumentStream = async (
+    kind: DocumentKind,
+    start: () => Promise<string>,
+  ) => {
+    if (isGenerating || isStreaming) return
+    const { generating, review } = DOCUMENT_VIEWS[kind]
+    const fallback: ViewState =
+      kind === 'prd'
+        ? prdContent
+          ? 'review-prd'
+          : 'chatting'
+        : kind === 'apiDocs'
+          ? apiDocsContent
+            ? 'review-api-docs'
+            : 'review-prd'
+          : promptsContent
+            ? 'review-prompts'
+            : 'review-api-docs'
+
+    setViewState(generating)
+    setDocStreamingContent('')
+    setDocError('')
+    setIsGenerating(true)
+    try {
+      const full = await start()
+      setDocumentContent(kind, full)
+      setViewState(review)
+    } catch (error) {
+      // 生成中断/失败：旧内容保留，回滚到生成前页面并提示（§13.9）
+      setDocError(errorMessage(error))
+      setViewState(fallback)
+    } finally {
+      setIsGenerating(false)
+      setDocStreamingContent('')
+    }
+  }
+
+  const handleGenerateDocument = (kind: DocumentKind) => {
+    if (isGenerating || isStreaming) return
+    const context = buildGenerationContext()
+    if (!context) return
+    if (kind !== 'prd' && !prdContent.trim()) return
+    if (kind === 'prompts' && !apiDocsContent.trim()) return
+
+    const start = () => {
+      if (kind === 'prd') {
+        return generatePrdStream(context, docHandlers)
+      }
+      if (kind === 'apiDocs') {
+        return generateApiDocsStream({ ...context, prd_content: prdContent }, docHandlers)
+      }
+      return generatePromptsStream(
+        {
+          ...context,
+          prd_content: prdContent,
+          interface_doc_content: apiDocsContent,
+        },
+        docHandlers,
+      )
+    }
+
+    void runDocumentStream(kind, start)
+  }
+
+  const handleGeneratePrd = () => handleGenerateDocument('prd')
+  const handleGenerateApiDocs = () => handleGenerateDocument('apiDocs')
+  const handleGeneratePrompts = () => handleGenerateDocument('prompts')
+
+  const handleOptimizeDocument = (kind: DocumentKind, instruction: string) => {
+    const current = getDocumentContent(kind)
+    const text = instruction.trim()
+    if (!text || !current.trim() || isGenerating || isStreaming) return
+    void runDocumentStream(kind, () =>
+      optimizeDocumentStream({ document_content: current, instruction: text }, docHandlers),
+    )
+  }
+
+  const hasAssistantReply = messages.some((message) => message.role === 'assistant')
 
   const displayedMessages: ChatMessage[] = isStreaming
     ? [...messages, { role: 'assistant', content: streamingContent || '正在思考…' }]
     : messages
+
+  const documentKind: DocumentKind | null =
+    viewState === 'generating-prd' || viewState === 'review-prd'
+      ? 'prd'
+      : viewState === 'generating-api-docs' || viewState === 'review-api-docs'
+        ? 'apiDocs'
+        : viewState === 'generating-prompts' || viewState === 'review-prompts'
+          ? 'prompts'
+          : null
+  const documentConfig = documentKind ? DOCUMENT_VIEWS[documentKind] : null
+  const documentGenerating = documentConfig
+    ? viewState === documentConfig.generating
+    : false
+
+  const buildDocumentActions = (kind: DocumentKind): DocumentAction[] => {
+    const regenerate: DocumentAction = {
+      label: '重新生成',
+      onClick: () => handleGenerateDocument(kind),
+    }
+    if (kind === 'prd') {
+      return apiDocsContent
+        ? [
+            regenerate,
+            {
+              label: '查看接口文档',
+              variant: 'primary',
+              onClick: () => setViewState('review-api-docs'),
+            },
+          ]
+        : [
+            regenerate,
+            {
+              label: '通过，生成接口文档',
+              variant: 'primary',
+              onClick: handleGenerateApiDocs,
+            },
+          ]
+    }
+    if (kind === 'apiDocs') {
+      return promptsContent
+        ? [
+            regenerate,
+            {
+              label: '查看提示词套件',
+              variant: 'primary',
+              onClick: () => setViewState('review-prompts'),
+            },
+          ]
+        : [
+            regenerate,
+            {
+              label: '通过，生成提示词套件',
+              variant: 'primary',
+              onClick: handleGeneratePrompts,
+            },
+          ]
+    }
+    return [
+      regenerate,
+      {
+        label: '通过，完成',
+        variant: 'primary',
+        onClick: () => setViewState('done'),
+      },
+    ]
+  }
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -265,6 +545,19 @@ function App() {
       </header>
 
       <main className="mx-auto max-w-3xl px-4 py-8">
+        {viewState !== 'form' && docError && (
+          <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
+            <span className="leading-relaxed">{docError}</span>
+            <button
+              type="button"
+              onClick={() => setDocError('')}
+              className="shrink-0 text-xs font-medium underline underline-offset-2 hover:text-red-700"
+            >
+              关闭
+            </button>
+          </div>
+        )}
+
         {viewState === 'form' ? (
           <>
             {loading && (
@@ -312,15 +605,74 @@ function App() {
             <div className="border-t border-slate-200 p-3">
               <ChatInput onSend={handleSendMessage} loading={isStreaming} />
             </div>
+            {hasAssistantReply && (
+              <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-4 py-3">
+                <p className="hidden text-xs text-slate-400 sm:block">
+                  可继续补充细节；对话与表单将作为生成输入。
+                </p>
+                <button
+                  type="button"
+                  onClick={handleGeneratePrd}
+                  disabled={isStreaming || isGenerating}
+                  className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  生成 PRD
+                </button>
+              </div>
+            )}
           </section>
-        ) : (
-          <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
-            <p className="text-sm font-medium text-slate-600">{currentStepLabel}</p>
-            <p className="mt-1.5 text-xs text-slate-400">
-              当前状态 {viewState} · 该步骤功能开发中
+        ) : viewState === 'done' ? (
+          <section className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-sm">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50">
+              <Check className="h-6 w-6 text-emerald-600" />
+            </div>
+            <h2 className="mt-4 text-lg font-semibold text-slate-900">三份文档已全部生成</h2>
+            <p className="mt-1.5 text-sm text-slate-500">
+              PRD、接口文档与提示词套件已完成，可随时查看、复制或重新生成。
             </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setViewState('review-prd')}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                查看 PRD
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewState('review-api-docs')}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                查看接口文档
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewState('review-prompts')}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                查看提示词套件
+              </button>
+              <button
+                type="button"
+                onClick={resetConversation}
+                className="rounded-lg bg-primary-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700"
+              >
+                开始新项目
+              </button>
+            </div>
           </section>
-        )}
+        ) : documentKind && documentConfig ? (
+          <DocumentReview
+            title={documentConfig.title}
+            content={getDocumentContent(documentKind)}
+            streamingContent={docStreamingContent}
+            status={documentGenerating ? 'generating' : 'ready'}
+            onChange={(value) => setDocumentContent(documentKind, value)}
+            onOptimize={(instruction) => handleOptimizeDocument(documentKind, instruction)}
+            actions={documentGenerating ? [] : buildDocumentActions(documentKind)}
+          />
+        ) : null}
       </main>
     </div>
   )
