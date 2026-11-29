@@ -1,8 +1,16 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
-import { continueConversationStream, startClarificationStream } from './services/api'
+import DocumentReview from './components/DocumentReview'
+import SummaryDiffPanel from './components/SummaryDiffPanel'
+import {
+  continueConversationStream,
+  generatePrdStream,
+  startClarificationStream,
+  syncSummaryFromConversation,
+} from './services/api'
 import type { ChatMessage } from './types'
+import { diffSummary, type SummaryDiffItem } from './utils/summaryDiff'
 
 const PLATFORMS = ['网页应用', '微信小程序', 'App', 'CLI']
 const AUTH_OPTIONS = ['需要登录', '不需要登录']
@@ -205,6 +213,43 @@ function findScopeOverlap(inScope: string, outOfScope: string): string[] {
   return [...new Set(parseList(outOfScope).filter((line) => inLines.has(line)))]
 }
 
+/** 结构化摘要 → 「字段：答案」逐行文本（generate-prd-stream 的 form_answers）。 */
+function formatSummaryAnswers(summary: RequirementsSummary): string {
+  const mvp = summary.mvp_features
+    .map(
+      (feature) =>
+        `${feature.name}（${feature.description}${feature.user_value ? `，价值：${feature.user_value}` : ''}）`,
+    )
+    .join('；')
+  return [
+    `产品名称：${summary.product_name || '（未填写）'}`,
+    `核心目标：${summary.product_goal || '（未填写）'}`,
+    `目标用户：${summary.target_users.join('、') || '（未填写）'}`,
+    `平台：${summary.platform || '（未填写）'}`,
+    `MVP 功能：${mvp || '（未填写）'}`,
+  ].join('\n')
+}
+
+/** 澄清对话记录 → 回填接口的 conversation_history（仅 user / assistant，去掉空回复）。 */
+function toConversationHistory(messages: ChatMessage[]) {
+  return messages
+    .filter((message) => message.role !== 'system' && message.content.trim())
+    .map((message) => ({
+      role: message.role === 'user' ? ('user' as const) : ('assistant' as const),
+      content: message.content.trim(),
+    }))
+}
+
+/** 澄清对话记录 → 带角色标签的纯文本（作为生成 PRD 的对话阶段小结）。 */
+function formatConversationSummary(messages: ChatMessage[]): string {
+  return messages
+    .filter((message) => message.role !== 'system' && message.content.trim())
+    .map((message) => `${message.role === 'user' ? '用户' : 'AI'}：${message.content.trim()}`)
+    .join('\n\n')
+}
+
+type PrdPhase = 'idle' | 'syncing' | 'diff' | 'generating'
+
 interface TextFieldProps {
   id: keyof StructuredFormValues
   label: string
@@ -353,6 +398,13 @@ export default function AppV2() {
   const [clarificationStreaming, setClarificationStreaming] = useState(false)
   const [clarificationStarted, setClarificationStarted] = useState(false)
   const [clarificationError, setClarificationError] = useState<string | null>(null)
+  const [prdPhase, setPrdPhase] = useState<PrdPhase>('idle')
+  const [pendingSummary, setPendingSummary] = useState<RequirementsSummary | null>(null)
+  const [diffItems, setDiffItems] = useState<SummaryDiffItem[]>([])
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const [prdContent, setPrdContent] = useState('')
+  const [prdError, setPrdError] = useState<string | null>(null)
+  const [generationNote, setGenerationNote] = useState<string | null>(null)
 
   const previewJson = useMemo(
     () => JSON.stringify(buildRequirementsSummary(values), null, 2),
@@ -497,6 +549,79 @@ export default function AppV2() {
       finishClarificationStream()
     }
   }
+
+  const startPrdGeneration = async (summary: RequirementsSummary, note: string) => {
+    setPrdPhase('generating')
+    setPrdContent('')
+    setPrdError(null)
+    setGenerationNote(note)
+    try {
+      await generatePrdStream(
+        {
+          form_answers: formatSummaryAnswers(summary),
+          project_summary: JSON.stringify(summary, null, 2),
+          conversation_summary: formatConversationSummary(clarificationMessages),
+        },
+        {
+          onChunk: (delta) => setPrdContent((prev) => prev + delta),
+          onError: (message) => setPrdError(message),
+        },
+      )
+    } catch (err) {
+      setPrdError(err instanceof Error ? err.message : 'PRD 生成失败')
+    } finally {
+      setPrdPhase('idle')
+    }
+  }
+
+  /** 生成 PRD：校验 → 回填摘要 → 有变更则进入确认；无变更直接生成。 */
+  const handlePreparePrd = async () => {
+    if (prdPhase !== 'idle' || clarificationStreaming) return
+    if (!applyErrors(collectErrors())) return
+    setSyncError(null)
+    setPrdPhase('syncing')
+    const current = buildRequirementsSummary(values)
+    try {
+      const updated = (await syncSummaryFromConversation({
+        requirements_summary: current,
+        conversation_history: toConversationHistory(clarificationMessages),
+      })) as unknown as RequirementsSummary
+      const changes = diffSummary(current, updated)
+      if (changes.length === 0) {
+        await startPrdGeneration(current, '对话未带来摘要变更，直接按当前表单摘要生成。')
+        return
+      }
+      setPendingSummary(updated)
+      setDiffItems(changes)
+      setPrdPhase('diff')
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : '摘要回填请求失败')
+      setPrdPhase('idle')
+    }
+  }
+
+  const handleConfirmDiff = () => {
+    if (prdPhase !== 'diff' || !pendingSummary) return
+    const summary = pendingSummary
+    setPendingSummary(null)
+    setDiffItems([])
+    void startPrdGeneration(summary, '已按确认后的摘要生成 PRD。')
+  }
+
+  const handleRejectDiff = () => {
+    setPendingSummary(null)
+    setDiffItems([])
+    setPrdPhase('idle')
+  }
+
+  const prdButtonLabel =
+    prdPhase === 'syncing'
+      ? '正在回填摘要…'
+      : prdPhase === 'diff'
+        ? '等待确认变更'
+        : prdPhase === 'generating'
+          ? '正在生成 PRD…'
+          : '生成 PRD'
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -795,6 +920,34 @@ export default function AppV2() {
           )}
         </section>
 
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">生成 PRD</h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                点击后先基于澄清对话回填需求摘要；如有变更会先展示确认，确认后才开始生成。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handlePreparePrd()}
+              disabled={prdPhase !== 'idle' || clarificationStreaming}
+              className="shrink-0 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {prdButtonLabel}
+            </button>
+          </div>
+          {syncError && <p className="mt-3 text-xs text-red-500">{syncError}</p>}
+        </section>
+
+        {prdPhase === 'diff' && (
+          <SummaryDiffPanel
+            items={diffItems}
+            onConfirm={handleConfirmDiff}
+            onReject={handleRejectDiff}
+          />
+        )}
+
         {showPreview && (
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
             <h2 className="text-base font-semibold text-slate-900">JSON 预览</h2>
@@ -806,6 +959,23 @@ export default function AppV2() {
               {previewJson}
             </pre>
           </section>
+        )}
+
+        {(prdPhase === 'generating' || prdContent || prdError) && (
+          <div className="mt-6">
+            {generationNote && <p className="mb-2 text-xs text-slate-400">{generationNote}</p>}
+            {prdError && (
+              <p className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">
+                {prdError}
+              </p>
+            )}
+            <DocumentReview
+              title="PRD 草稿"
+              content={prdContent}
+              streamingContent={prdPhase === 'generating' ? prdContent : ''}
+              status={prdPhase === 'generating' ? 'generating' : 'ready'}
+            />
+          </div>
         )}
       </main>
     </div>
