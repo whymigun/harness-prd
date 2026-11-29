@@ -16,6 +16,7 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
     openai_api_key: str = ""
+    openai_base_url: str = ""
     default_llm_provider: str = "anthropic"
     default_llm_model: str = "claude-sonnet-4-20250514"
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
