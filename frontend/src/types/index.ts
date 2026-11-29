@@ -1,6 +1,8 @@
 export interface QuestionConfig {
-  name: string
+  id: string
   label: string
+  question: string
+  description: string
   type: 'text' | 'textarea' | 'select' | 'radio'
   required?: boolean
   options?: string[]

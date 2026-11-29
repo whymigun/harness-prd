@@ -1,121 +1,103 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useEffect, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+
+import FormStep, { type FormValues } from './components/FormStep'
+import { getQuestions } from './services/api'
+import type { QuestionsConfig } from './types'
+
+const STORAGE_KEY = 'harness_form_data'
+
+function loadStoredValues(): FormValues {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return Object.fromEntries(
+        Object.entries(parsed).map(([key, value]) => [
+          key,
+          typeof value === 'string' ? value : '',
+        ]),
+      )
+    }
+  } catch {
+    // 本地缓存损坏时从空表单开始
+  }
+  return {}
+}
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [questions, setQuestions] = useState<QuestionsConfig | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [formData, setFormData] = useState<FormValues>(loadStoredValues)
+  const [submitted, setSubmitted] = useState(false)
+
+  useEffect(() => {
+    getQuestions()
+      .then((config) => {
+        setQuestions(config)
+        setLoadError('')
+      })
+      .catch(() => {
+        setLoadError('加载问题配置失败，请确认后端服务已在 127.0.0.1:8000 启动后刷新页面')
+      })
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(formData))
+  }, [formData])
+
+  const handleChange = (id: string, value: string) => {
+    setFormData((prev) => ({ ...prev, [id]: value }))
+    setSubmitted(false)
+  }
+
+  const handleSubmit = () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(formData))
+    setSubmitted(true)
+  }
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-3xl items-baseline gap-3 px-4 py-4">
+          <h1 className="text-lg font-semibold text-slate-900">Harness</h1>
+          <p className="text-sm text-slate-400">填写产品信息，生成 PRD</p>
         </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+      </header>
 
-      <div className="ticks"></div>
+      <main className="mx-auto max-w-3xl px-4 py-8">
+        {loading && (
+          <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            正在加载问题配置…
+          </div>
+        )}
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+        {!loading && loadError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
+            {loadError}
+          </div>
+        )}
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+        {!loading && questions && (
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="mb-6 text-base font-semibold text-slate-900">产品需求信息</h2>
+            {submitted && (
+              <div className="mb-4 rounded-lg bg-emerald-50 px-4 py-2.5 text-sm text-emerald-600">
+                已提交，表单数据已保存到本地
+              </div>
+            )}
+            <FormStep
+              questions={questions}
+              values={formData}
+              onChange={handleChange}
+              onSubmit={handleSubmit}
+            />
+          </section>
+        )}
+      </main>
+    </div>
   )
 }
 
