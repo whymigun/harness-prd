@@ -13,6 +13,11 @@ export interface QuestionsConfig {
   advanced_questions: QuestionConfig[]
 }
 
+export interface ChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
 export type ViewState =
   | 'form'
   | 'chatting'
