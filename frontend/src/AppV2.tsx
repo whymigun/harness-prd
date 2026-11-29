@@ -116,6 +116,34 @@ function parseUiPages(value: string) {
   })
 }
 
+/** 返回不符合单行格式的从 1 开始的行号（仅统计非空行）。 */
+function findInvalidLineNumbers(
+  value: string,
+  validate: (cells: string[]) => boolean,
+): number[] {
+  const invalid: number[] = []
+  splitLines(value).forEach((line, index) => {
+    if (!validate(splitCells(line))) invalid.push(index + 1)
+  })
+  return invalid
+}
+
+const isValidFeatureLine = (cells: string[]): boolean =>
+  cells.length >= 2 && Boolean(cells[0]) && Boolean(cells[1])
+
+const isValidPageLine = (cells: string[]): boolean =>
+  cells.length >= 2 &&
+  Boolean(cells[0]) &&
+  cells[1]
+    .split(',')
+    .some((module) => module.trim().length > 0)
+
+/** 「不在范围内」与「在范围内」重复的条目。 */
+function findScopeOverlap(inScope: string, outOfScope: string): string[] {
+  const inLines = new Set(splitLines(inScope))
+  return [...new Set(splitLines(outOfScope).filter((line) => inLines.has(line)))]
+}
+
 function buildPayload(values: StructuredFormValues): StructuredFormPayload {
   return {
     product_name: values.product_name.trim(),
@@ -302,9 +330,11 @@ export default function AppV2() {
   const handleChange = (id: keyof StructuredFormValues, value: string) => {
     setValues((prev) => ({ ...prev, [id]: value }))
     setErrors((prev) => {
-      if (!(id in prev)) return prev
+      const keys: (keyof StructuredFormValues)[] =
+        id === 'in_scope' || id === 'out_of_scope' ? ['in_scope', 'out_of_scope'] : [id]
+      if (!keys.some((key) => key in prev)) return prev
       const next = { ...prev }
-      delete next[id]
+      for (const key of keys) delete next[key]
       return next
     })
   }
@@ -316,9 +346,42 @@ export default function AppV2() {
     if (!values.platform) nextErrors.platform = '请选择平台'
     if (!values.product_goal.trim()) nextErrors.product_goal = '请填写核心目标'
     if (!values.target_users.trim()) nextErrors.target_users = '请填写目标用户'
+
+    if (!values.mvp_features.trim()) {
+      nextErrors.mvp_features = '请填写 MVP 功能'
+    } else {
+      const invalidLines = findInvalidLineNumbers(values.mvp_features, isValidFeatureLine)
+      if (invalidLines.length > 0) {
+        nextErrors.mvp_features = `第 ${invalidLines.join('、')} 行格式不正确：每行需包含「功能名｜描述」`
+      }
+    }
+
+    const invalidPages = findInvalidLineNumbers(values.ui_pages, isValidPageLine)
+    if (invalidPages.length > 0) {
+      nextErrors.ui_pages = `第 ${invalidPages.join('、')} 行格式不正确：每行需包含「页面名｜模块列表」`
+    }
+
+    const overlaps = findScopeOverlap(values.in_scope, values.out_of_scope)
+    if (overlaps.length > 0) {
+      nextErrors.out_of_scope = `与「在范围内」存在相同内容：${overlaps.join('、')}`
+    }
+
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) {
-      setOpenSections((prev) => ({ ...prev, product: true }))
+      const productErrorKeys: (keyof StructuredFormValues)[] = [
+        'product_name',
+        'platform',
+        'product_goal',
+        'target_users',
+      ]
+      const featureErrorKeys: (keyof StructuredFormValues)[] = ['mvp_features', 'ui_pages']
+      const errorKeys = Object.keys(nextErrors) as (keyof StructuredFormValues)[]
+      setOpenSections((prev) => ({
+        ...prev,
+        product: prev.product || errorKeys.some((key) => productErrorKeys.includes(key)),
+        features: prev.features || errorKeys.some((key) => featureErrorKeys.includes(key)),
+        constraints: prev.constraints || errorKeys.includes('out_of_scope'),
+      }))
       setShowPreview(false)
       return
     }
@@ -394,6 +457,8 @@ export default function AppV2() {
               label="MVP 功能"
               value={values.mvp_features}
               placeholder={'每行一条：功能名｜描述｜价值\n例如：任务看板｜拖拽调整任务状态｜一眼掌握进度'}
+              error={errors.mvp_features}
+              required
               rows={5}
               onChange={handleChange}
             />
@@ -410,6 +475,7 @@ export default function AppV2() {
               label="页面结构"
               value={values.ui_pages}
               placeholder={'每行一页：页面名｜模块1,模块2｜备注\n例如：看板页｜任务列表,筛选栏｜默认首页'}
+              error={errors.ui_pages}
               rows={4}
               onChange={handleChange}
             />
@@ -519,6 +585,7 @@ export default function AppV2() {
               label="不在范围内"
               value={values.out_of_scope}
               placeholder="本期明确不做的内容，例如：团队协作、移动端"
+              error={errors.out_of_scope}
               rows={3}
               onChange={handleChange}
             />
