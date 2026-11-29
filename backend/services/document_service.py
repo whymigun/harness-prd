@@ -1,10 +1,12 @@
 """文档服务：PRD / 接口文档 / 提示词套件的生成与优化。
 
-所有生成方法均为异步生成器，通过 LLM astream 逐块产出纯文本增量，
-由路由层包装为 SSE 事件；占位符契约与 services/prompts.py 保持一致。
+PRD 使用 skills/prd-generator 包（instructions + references）构建提示词，
+其余文档沿用 services/prompts.py 模板。所有生成方法均为异步生成器，
+通过 LLM astream 逐块产出纯文本增量，由路由层包装为 SSE 事件。
 """
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -22,11 +24,48 @@ _GENERATION_TEMPLATES = {
     "prompts": PROMPTS_GENERATION_PROMPT,
 }
 
+_SKILL_DIR = Path(__file__).resolve().parents[2] / "skills" / "prd-generator"
+
 _EMPTY_CONVERSATION_SUMMARY = "（无）"
 _EMPTY_SUPPLEMENTARY_REQUIREMENTS = "（无补充要求）"
 
 _DOCUMENT_REQUEST = "请按系统提示中的输入与模板，直接输出完整文档正文。"
 _OPTIMIZE_REQUEST = "请按【修改指令】修改【文档原文】，直接输出修改后的完整文档正文。"
+
+
+def _load_skill_artifact(name: str) -> str:
+    """读取 prd-generator skill 包内的资源文件；name 为包内相对路径。"""
+    return (_SKILL_DIR / name).read_text(encoding="utf-8")
+
+
+def build_prd_skill_prompt(
+    *,
+    form_answers: str,
+    project_summary: str,
+    conversation_summary: str = "",
+    supplementary_requirements: str = "",
+) -> str:
+    """按 skill 包（instructions + references）拼装 PRD 生成系统提示词。"""
+    return "\n\n".join(
+        [
+            _load_skill_artifact("instructions.md"),
+            "# 参考文件\n\n## references/field-schema.json\n\n"
+            f"```json\n{_load_skill_artifact('references/field-schema.json')}\n```",
+            "## references/prd-template.md\n\n"
+            + _load_skill_artifact("references/prd-template.md"),
+            "## references/writing-rules.md\n\n"
+            + _load_skill_artifact("references/writing-rules.md"),
+            "# 本次生成输入\n\n"
+            "【表单答案】（「字段：答案」逐行文本，字段按语义对应 field-schema.json）\n\n"
+            f"{form_answers}\n\n"
+            "【项目汇总（需求基线）】\n\n"
+            f"{project_summary}\n\n"
+            "【对话阶段小结】\n\n"
+            f"{conversation_summary or _EMPTY_CONVERSATION_SUMMARY}\n\n"
+            "【补充要求】\n\n"
+            f"{supplementary_requirements or _EMPTY_SUPPLEMENTARY_REQUIREMENTS}",
+        ]
+    )
 
 
 def get_generation_template(doc_type: str) -> str:
@@ -81,9 +120,8 @@ async def generate_prd_stream(
     conversation_summary: str = "",
     supplementary_requirements: str = "",
 ) -> AsyncIterator[str]:
-    """基于表单答案与项目汇总流式生成 PRD。"""
-    prompt = build_generation_prompt(
-        "prd",
+    """基于 skill 包与需求基线流式生成 PRD。"""
+    prompt = build_prd_skill_prompt(
         form_answers=form_answers,
         project_summary=project_summary,
         conversation_summary=conversation_summary,
