@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 
 from api.schemas import (
     ApiDocsStreamRequest,
+    ClarificationStartRequest,
     MessageRequest,
     OptimizeDocumentRequest,
     PrdStreamRequest,
@@ -69,6 +70,20 @@ async def start_conversation_stream(form: FormSubmission) -> StreamingResponse:
     """提交表单开始对话，SSE 流式返回开场回复（chunk / done / error）。"""
     service = get_conversation_service()
     return _sse_response(service.start_conversation_stream(form))
+
+
+@router.post("/start-clarification-stream")
+async def start_clarification_stream(
+    payload: ClarificationStartRequest,
+) -> StreamingResponse:
+    """V2 澄清对话：以结构化需求摘要与自定义系统提示开场（chunk / done / error）。"""
+    service = get_conversation_service()
+    return _sse_response(
+        service.start_clarification_stream(
+            requirements_summary=payload.requirements_summary,
+            system_prompt_override=payload.system_prompt_override,
+        )
+    )
 
 
 @router.post("/continue-stream")

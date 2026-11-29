@@ -1,6 +1,6 @@
 """对话接口的请求 / 响应模型。"""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -9,6 +9,13 @@ class MessageRequest(BaseModel):
     """用户在对话中发送的一条消息。"""
 
     content: str = Field(min_length=1)
+
+
+class ClarificationStartRequest(BaseModel):
+    """V2 澄清对话开始请求：结构化需求摘要 + 自定义系统提示。"""
+
+    requirements_summary: dict[str, Any]
+    system_prompt_override: str = Field(min_length=1)
 
 
 class ChatMessage(BaseModel):

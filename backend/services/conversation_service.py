@@ -4,6 +4,7 @@
 {"event": "chunk" | "done" | "error", "data": {...}}，由 API 层包装为 SSE。
 """
 
+import json
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from functools import lru_cache
 from typing import Any
@@ -20,6 +21,10 @@ QUESTIONS_CONFIG_PATH = BASE_DIR / "core" / "questions_config.json"
 
 OPENING_TRIGGER = (
     "（用户已提交项目表单。请按约定开场：先用 1–2 句复述你对产品的理解，再开始提问。）"
+)
+
+CLARIFICATION_OPENING_TRIGGER = (
+    "（用户已提交结构化需求摘要。请按约定开场：先简短复述你对需求的理解，再提出 1–3 个关键澄清问题。）"
 )
 
 
@@ -59,11 +64,12 @@ def format_form_data(form_data: Mapping[str, Any]) -> str:
 def _build_lc_messages(
     system_text: str,
     history: Sequence[Mapping[str, str]],
+    opening_trigger: str = OPENING_TRIGGER,
 ) -> list[BaseMessage]:
     """把系统上下文与前端格式（{role, content}）的历史转换为 LangChain 消息。"""
     messages: list[BaseMessage] = [SystemMessage(content=system_text)]
     if not history:
-        messages.append(HumanMessage(content=OPENING_TRIGGER))
+        messages.append(HumanMessage(content=opening_trigger))
         return messages
     for item in history:
         content = str(item.get("content", ""))
@@ -122,6 +128,18 @@ class ConversationService:
         async for event in self._stream_reply():
             yield event
 
+    async def start_clarification_stream(
+        self,
+        requirements_summary: Mapping[str, Any],
+        system_prompt_override: str,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """V2 澄清对话：以自定义系统提示与结构化需求摘要开始新对话。"""
+        summary_text = json.dumps(requirements_summary, ensure_ascii=False, indent=2)
+        self._system_text = f"{system_prompt_override}\n\n【结构化需求摘要】\n{summary_text}"
+        self._history = []
+        async for event in self._stream_reply(CLARIFICATION_OPENING_TRIGGER):
+            yield event
+
     async def continue_conversation_stream(
         self, content: str
     ) -> AsyncIterator[dict[str, Any]]:
@@ -132,8 +150,10 @@ class ConversationService:
         async for event in self._stream_reply():
             yield event
 
-    async def _stream_reply(self) -> AsyncIterator[dict[str, Any]]:
-        lc_messages = _build_lc_messages(self._system_text, self._history)
+    async def _stream_reply(
+        self, opening_trigger: str = OPENING_TRIGGER
+    ) -> AsyncIterator[dict[str, Any]]:
+        lc_messages = _build_lc_messages(self._system_text, self._history, opening_trigger)
         chunks: list[str] = []
         try:
             async for chunk in self._llm.astream(lc_messages):
