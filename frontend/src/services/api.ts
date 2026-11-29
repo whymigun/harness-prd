@@ -166,6 +166,40 @@ export async function startClarificationStream(
   await postSseStream('/api/conversation/start-clarification-stream', payload, handlers)
 }
 
+export interface SyncSummaryRequest {
+  requirements_summary: object
+  conversation_history: { role: 'user' | 'assistant'; content: string }[]
+}
+
+/**
+ * 基于对话历史回填结构化需求摘要；返回与原结构一致的完整摘要。
+ * 走 fetch（非 axios）：LLM 回填耗时可能远超 axios 实例的 15s 超时。
+ */
+export async function syncSummaryFromConversation(
+  payload: SyncSummaryRequest,
+): Promise<Record<string, unknown>> {
+  const response = await fetch('/api/conversation/sync-summary-from-conversation', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    let detail = `请求失败（HTTP ${response.status}）`
+    try {
+      const body = (await response.json()) as { detail?: unknown }
+      if (typeof body.detail === 'string') detail = body.detail
+    } catch {
+      // 响应体不是 JSON 时沿用状态码提示
+    }
+    throw new Error(detail)
+  }
+  const data = (await response.json()) as { requirements_summary?: unknown }
+  if (!data.requirements_summary || typeof data.requirements_summary !== 'object') {
+    throw new Error('回填接口返回格式不正确')
+  }
+  return data.requirements_summary as Record<string, unknown>
+}
+
 export interface PrdStreamRequest {
   form_answers: string
   project_summary: string
