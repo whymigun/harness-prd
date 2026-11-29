@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Check, Loader2, Sparkles } from 'lucide-react'
+import {
+  Braces,
+  Check,
+  Download,
+  FileText,
+  Loader2,
+  Sparkles,
+  type LucideIcon,
+} from 'lucide-react'
 
 import ChatInput from './components/ChatInput'
 import DocumentReview, { type DocumentAction } from './components/DocumentReview'
@@ -21,6 +29,7 @@ import {
   type QuestionsConfig,
   type ViewState,
 } from './types'
+import { downloadFile } from './utils/download'
 
 const SESSION_KEY = 'harness_session'
 
@@ -78,6 +87,24 @@ const DOCUMENT_VIEWS: Record<
     review: 'review-prompts',
   },
 }
+
+const DOCUMENT_TITLES: Record<DocumentKind, string> = {
+  prd: 'PRD',
+  apiDocs: '接口文档',
+  prompts: '提示词套件',
+}
+
+interface DoneDocumentCard {
+  kind: DocumentKind
+  description: string
+  icon: LucideIcon
+}
+
+const DONE_DOCUMENTS: DoneDocumentCard[] = [
+  { kind: 'prd', description: '需求基线：定位、功能范围与验收标准。', icon: FileText },
+  { kind: 'apiDocs', description: '数据模型与接口契约，供联调使用。', icon: Braces },
+  { kind: 'prompts', description: '分阶段实施提示词，可直接复制使用。', icon: Sparkles },
+]
 
 interface StoredSessionView {
   messages: ChatMessage[]
@@ -457,6 +484,14 @@ function App() {
     setViewState('done')
   }
 
+  /** 下载单份文档为 .md；文件名以产品名为前缀，非法字符替换为短横线。 */
+  const downloadDocument = (kind: DocumentKind) => {
+    if (!documentExists(kind)) return
+    const base =
+      (formData.product_name ?? '').trim().replace(/[\\/:*?"<>|]/g, '-') || 'harness'
+    downloadFile(`${base}-${DOCUMENT_TITLES[kind]}.md`, getDocumentContent(kind))
+  }
+
   const runDocumentStream = async (
     kind: DocumentKind,
     start: () => Promise<string>,
@@ -704,48 +739,68 @@ function App() {
             )}
           </section>
         ) : viewState === 'done' ? (
-          <section className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-sm">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50">
-              <Check className="h-6 w-6 text-emerald-600" />
+          <section className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+            <div className="text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50">
+                <Check className="h-6 w-6 text-emerald-600" />
+              </div>
+              <h2 className="mt-4 text-lg font-semibold text-slate-900">三份文档已全部生成</h2>
+              <p className="mt-1.5 text-sm text-slate-500">
+                可分别查看或下载为 .md 文件；重新开始会清空当前项目数据。
+              </p>
             </div>
-            <h2 className="mt-4 text-lg font-semibold text-slate-900">三份文档已全部生成</h2>
-            <p className="mt-1.5 text-sm text-slate-500">
-              PRD、接口文档与提示词套件已完成，可随时查看、复制或重新生成。
-            </p>
-            <div className="mt-6 flex flex-wrap justify-center gap-2">
-              {documentExists('prd') && (
-                <button
-                  type="button"
-                  onClick={() => goToReview('prd')}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-                >
-                  查看 PRD
-                </button>
-              )}
-              {documentExists('apiDocs') && (
-                <button
-                  type="button"
-                  onClick={() => goToReview('apiDocs')}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-                >
-                  查看接口文档
-                </button>
-              )}
-              {documentExists('prompts') && (
-                <button
-                  type="button"
-                  onClick={() => goToReview('prompts')}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-                >
-                  查看提示词套件
-                </button>
-              )}
+
+            <div className="mt-6 grid gap-3 sm:grid-cols-3">
+              {DONE_DOCUMENTS.map(({ kind, description, icon: Icon }) => {
+                const exists = documentExists(kind)
+                return (
+                  <div
+                    key={kind}
+                    className="flex flex-col rounded-xl border border-slate-200 p-4"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Icon className="h-4 w-4 text-primary-600" />
+                      <h3 className="text-sm font-medium text-slate-900">
+                        {DOCUMENT_TITLES[kind]}
+                      </h3>
+                    </div>
+                    <p className="mt-1.5 flex-1 text-xs leading-relaxed text-slate-400">
+                      {description}
+                    </p>
+                    <p className="mt-2 text-xs text-slate-400">
+                      {exists ? `${getDocumentContent(kind).trim().length} 字符` : '未生成'}
+                    </p>
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => goToReview(kind)}
+                        disabled={!exists}
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+                      >
+                        查看
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => downloadDocument(kind)}
+                        disabled={!exists}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-300"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        下载
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="mt-6 text-center">
               <button
                 type="button"
                 onClick={handleRestart}
-                className="rounded-lg bg-primary-600 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700"
+                className="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700"
               >
-                开始新项目
+                重新开始
               </button>
             </div>
           </section>
