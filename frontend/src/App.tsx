@@ -22,13 +22,27 @@ import {
   type ViewState,
 } from './types'
 
-const STORAGE_KEY = 'harness_form_data'
-const MESSAGES_KEY = 'harness_messages'
-const CONVERSATION_KEY = 'harness_conversation_id'
-const VIEW_STATE_KEY = 'harness_view_state'
-const PRD_CONTENT_KEY = 'harness_prd_content'
-const API_DOCS_CONTENT_KEY = 'harness_api_docs_content'
-const PROMPTS_CONTENT_KEY = 'harness_prompts_content'
+const SESSION_KEY = 'harness_session'
+
+export interface SessionData {
+  viewState: ViewState
+  formData: FormValues
+  messages: ChatMessage[]
+  conversationId: string | null
+  prdContent: string
+  apiDocsContent: string
+  promptsContent: string
+}
+
+const EMPTY_SESSION: SessionData = {
+  viewState: 'form',
+  formData: {},
+  messages: [],
+  conversationId: null,
+  prdContent: '',
+  apiDocsContent: '',
+  promptsContent: '',
+}
 
 const VIEW_STEP_INDEX: Record<ViewState, number> = {
   form: 0,
@@ -65,57 +79,115 @@ const DOCUMENT_VIEWS: Record<
   },
 }
 
-function loadStoredValues(): FormValues {
+interface StoredSessionView {
+  messages: ChatMessage[]
+  conversationId: string | null
+  prdContent: string
+  apiDocsContent: string
+  promptsContent: string
+}
+
+const GENERATING_TO_REVIEW: Partial<Record<ViewState, ViewState>> = {
+  'generating-prd': 'review-prd',
+  'generating-api-docs': 'review-api-docs',
+  'generating-prompts': 'review-prompts',
+}
+
+function sanitizeFormData(value: unknown): FormValues {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, typeof item === 'string' ? item : '']),
+  )
+}
+
+function sanitizeMessages(value: unknown): ChatMessage[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (item): item is ChatMessage =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as ChatMessage).content === 'string' &&
+      ['system', 'user', 'assistant'].includes((item as ChatMessage).role),
+  )
+}
+
+/** 校验视图状态与已保存数据一致；生成中状态按 §13.9 降级回审核页（内容只保留已提交版本）。 */
+function resolveSessionViewState(stored: unknown, view: StoredSessionView): ViewState {
+  const hasConversation = view.messages.length > 0 && view.conversationId !== null
+  const fallback: ViewState = view.promptsContent
+    ? 'review-prompts'
+    : view.apiDocsContent
+      ? 'review-api-docs'
+      : view.prdContent
+        ? 'review-prd'
+        : hasConversation
+          ? 'chatting'
+          : 'form'
+
+  if (typeof stored !== 'string' || !(stored in VIEW_STEP_INDEX)) return fallback
+  const state = GENERATING_TO_REVIEW[stored as ViewState] ?? (stored as ViewState)
+  switch (state) {
+    case 'form':
+      return 'form'
+    case 'chatting':
+      return hasConversation ? 'chatting' : fallback
+    case 'review-prd':
+      return view.prdContent ? 'review-prd' : fallback
+    case 'review-api-docs':
+      return view.apiDocsContent ? 'review-api-docs' : fallback
+    case 'review-prompts':
+      return view.promptsContent ? 'review-prompts' : fallback
+    case 'done':
+      return view.promptsContent ? 'done' : fallback
+    default:
+      return fallback
+  }
+}
+
+function saveSession(session: SessionData): void {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+  } catch {
+    // 存储不可用（隐私模式 / 配额不足）时放弃持久化
+  }
+}
+
+function loadSession(): SessionData {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null')
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return Object.fromEntries(
-        Object.entries(parsed).map(([key, value]) => [
-          key,
-          typeof value === 'string' ? value : '',
-        ]),
-      )
+      const raw = parsed as Record<string, unknown>
+      const formData = sanitizeFormData(raw.formData)
+      const messages = sanitizeMessages(raw.messages)
+      const conversationId =
+        typeof raw.conversationId === 'string' && raw.conversationId
+          ? raw.conversationId
+          : null
+      const prdContent = typeof raw.prdContent === 'string' ? raw.prdContent : ''
+      const apiDocsContent =
+        typeof raw.apiDocsContent === 'string' ? raw.apiDocsContent : ''
+      const promptsContent =
+        typeof raw.promptsContent === 'string' ? raw.promptsContent : ''
+      return {
+        viewState: resolveSessionViewState(raw.viewState, {
+          messages,
+          conversationId,
+          prdContent,
+          apiDocsContent,
+          promptsContent,
+        }),
+        formData,
+        messages,
+        conversationId,
+        prdContent,
+        apiDocsContent,
+        promptsContent,
+      }
     }
   } catch {
-    // 本地缓存损坏时从空表单开始
+    // 会话数据损坏时从空会话开始
   }
-  return {}
-}
-
-function loadStoredMessages(): ChatMessage[] {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(MESSAGES_KEY) ?? '[]')
-    if (Array.isArray(parsed)) {
-      return parsed.filter(
-        (item): item is ChatMessage =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          typeof (item as ChatMessage).content === 'string' &&
-          ['system', 'user', 'assistant'].includes((item as ChatMessage).role),
-      )
-    }
-  } catch {
-    // 本地缓存损坏时从空对话开始
-  }
-  return []
-}
-
-function loadStoredText(key: string): string {
-  return localStorage.getItem(key) ?? ''
-}
-
-function loadInitialViewState(): ViewState {
-  const stored = localStorage.getItem(VIEW_STATE_KEY)
-  const prd = loadStoredText(PRD_CONTENT_KEY)
-  const apiDocs = loadStoredText(API_DOCS_CONTENT_KEY)
-  const prompts = loadStoredText(PROMPTS_CONTENT_KEY)
-  if (stored === 'done' && prompts) return 'done'
-  if (stored === 'review-prompts' && prompts) return 'review-prompts'
-  if (stored === 'review-api-docs' && apiDocs) return 'review-api-docs'
-  if (stored === 'review-prd' && prd) return 'review-prd'
-  const hasConversation =
-    loadStoredMessages().length > 0 && Boolean(localStorage.getItem(CONVERSATION_KEY))
-  return hasConversation ? 'chatting' : 'form'
+  return EMPTY_SESSION
 }
 
 function formatFormAnswers(questions: QuestionsConfig, formData: FormValues): string {
@@ -204,27 +276,24 @@ function StepProgress({ viewState }: { viewState: ViewState }) {
 }
 
 function App() {
-  const [viewState, setViewState] = useState<ViewState>(loadInitialViewState)
+  const [initialSession] = useState(loadSession)
+  const [viewState, setViewState] = useState<ViewState>(initialSession.viewState)
   const [questions, setQuestions] = useState<QuestionsConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
-  const [formData, setFormData] = useState<FormValues>(loadStoredValues)
+  const [formData, setFormData] = useState<FormValues>(initialSession.formData)
 
-  const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages)
-  const [conversationId, setConversationId] = useState<string | null>(() =>
-    localStorage.getItem(CONVERSATION_KEY),
+  const [messages, setMessages] = useState<ChatMessage[]>(initialSession.messages)
+  const [conversationId, setConversationId] = useState<string | null>(
+    initialSession.conversationId,
   )
   const [streamingContent, setStreamingContent] = useState('')
   const [isStreaming, setIsStreaming] = useState(false)
   const [chatError, setChatError] = useState('')
 
-  const [prdContent, setPrdContent] = useState(() => loadStoredText(PRD_CONTENT_KEY))
-  const [apiDocsContent, setApiDocsContent] = useState(() =>
-    loadStoredText(API_DOCS_CONTENT_KEY),
-  )
-  const [promptsContent, setPromptsContent] = useState(() =>
-    loadStoredText(PROMPTS_CONTENT_KEY),
-  )
+  const [prdContent, setPrdContent] = useState(initialSession.prdContent)
+  const [apiDocsContent, setApiDocsContent] = useState(initialSession.apiDocsContent)
+  const [promptsContent, setPromptsContent] = useState(initialSession.promptsContent)
   const [isGenerating, setIsGenerating] = useState(false)
   const [docStreamingContent, setDocStreamingContent] = useState('')
   const [docError, setDocError] = useState('')
@@ -242,39 +311,16 @@ function App() {
   }, [])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(formData))
-  }, [formData])
-
-  useEffect(() => {
-    localStorage.setItem(MESSAGES_KEY, JSON.stringify(messages))
-  }, [messages])
-
-  useEffect(() => {
-    if (conversationId) {
-      localStorage.setItem(CONVERSATION_KEY, conversationId)
-    } else {
-      localStorage.removeItem(CONVERSATION_KEY)
-    }
-  }, [conversationId])
-
-  useEffect(() => {
-    localStorage.setItem(PRD_CONTENT_KEY, prdContent)
-  }, [prdContent])
-
-  useEffect(() => {
-    localStorage.setItem(API_DOCS_CONTENT_KEY, apiDocsContent)
-  }, [apiDocsContent])
-
-  useEffect(() => {
-    localStorage.setItem(PROMPTS_CONTENT_KEY, promptsContent)
-  }, [promptsContent])
-
-  useEffect(() => {
-    // 生成中不落地，刷新后按生成前状态回滚（§13.9）
-    if (!viewState.startsWith('generating')) {
-      localStorage.setItem(VIEW_STATE_KEY, viewState)
-    }
-  }, [viewState])
+    saveSession({
+      viewState,
+      formData,
+      messages,
+      conversationId,
+      prdContent,
+      apiDocsContent,
+      promptsContent,
+    })
+  }, [viewState, formData, messages, conversationId, prdContent, apiDocsContent, promptsContent])
 
   const streamHandlers = {
     onChunk: (content: string) => {
