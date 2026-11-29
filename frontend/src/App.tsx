@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Check, Loader2 } from 'lucide-react'
 
+import ChatInput from './components/ChatInput'
 import FormStep, { type FormValues } from './components/FormStep'
-import { getQuestions } from './services/api'
-import { STEPS, type QuestionsConfig, type ViewState } from './types'
+import MessageList from './components/MessageList'
+import {
+  continueConversationStream,
+  getQuestions,
+  startConversationStream,
+} from './services/api'
+import { STEPS, type ChatMessage, type QuestionsConfig, type ViewState } from './types'
 
 const STORAGE_KEY = 'harness_form_data'
+const MESSAGES_KEY = 'harness_messages'
+const CONVERSATION_KEY = 'harness_conversation_id'
 
 const VIEW_STEP_INDEX: Record<ViewState, number> = {
   form: 0,
@@ -34,6 +42,34 @@ function loadStoredValues(): FormValues {
     // 本地缓存损坏时从空表单开始
   }
   return {}
+}
+
+function loadStoredMessages(): ChatMessage[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(MESSAGES_KEY) ?? '[]')
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (item): item is ChatMessage =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ChatMessage).content === 'string' &&
+          ['system', 'user', 'assistant'].includes((item as ChatMessage).role),
+      )
+    }
+  } catch {
+    // 本地缓存损坏时从空对话开始
+  }
+  return []
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : '请求失败，请稍后重试'
+}
+
+function friendlyChatError(message: string): string {
+  return message.includes('对话尚未开始')
+    ? '会话已失效（后端可能已重启），请返回表单重新开始'
+    : message
 }
 
 function StepProgress({ viewState }: { viewState: ViewState }) {
@@ -90,11 +126,23 @@ function StepProgress({ viewState }: { viewState: ViewState }) {
 }
 
 function App() {
-  const [viewState, setViewState] = useState<ViewState>('form')
+  const [viewState, setViewState] = useState<ViewState>(() =>
+    loadStoredMessages().length > 0 && localStorage.getItem(CONVERSATION_KEY)
+      ? 'chatting'
+      : 'form',
+  )
   const [questions, setQuestions] = useState<QuestionsConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [formData, setFormData] = useState<FormValues>(loadStoredValues)
+
+  const [messages, setMessages] = useState<ChatMessage[]>(loadStoredMessages)
+  const [conversationId, setConversationId] = useState<string | null>(() =>
+    localStorage.getItem(CONVERSATION_KEY),
+  )
+  const [streamingContent, setStreamingContent] = useState('')
+  const [isStreaming, setIsStreaming] = useState(false)
+  const [chatError, setChatError] = useState('')
 
   useEffect(() => {
     getQuestions()
@@ -112,17 +160,95 @@ function App() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(formData))
   }, [formData])
 
+  useEffect(() => {
+    localStorage.setItem(MESSAGES_KEY, JSON.stringify(messages))
+  }, [messages])
+
+  useEffect(() => {
+    if (conversationId) {
+      localStorage.setItem(CONVERSATION_KEY, conversationId)
+    } else {
+      localStorage.removeItem(CONVERSATION_KEY)
+    }
+  }, [conversationId])
+
+  const streamHandlers = {
+    onChunk: (content: string) => {
+      setStreamingContent((prev) => prev + content)
+    },
+    onDone: (message: ChatMessage) => {
+      setMessages((prev) => [...prev, message])
+      setStreamingContent('')
+      setIsStreaming(false)
+    },
+    onError: (message: string) => {
+      setStreamingContent('')
+      setChatError(message)
+      setIsStreaming(false)
+    },
+  }
+
   const handleChange = (id: string, value: string) => {
     setFormData((prev) => ({ ...prev, [id]: value }))
   }
 
-  const handleSubmit = () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(formData))
+  const handleStartConversation = async () => {
+    if (isStreaming || !questions) return
+
+    const hasUnanswered = [
+      ...questions.base_questions,
+      ...questions.advanced_questions,
+    ].some((q) => q.required && !(formData[q.id] ?? '').trim())
+    if (hasUnanswered) return
+
+    setMessages([])
+    setStreamingContent('')
+    setChatError('')
+    setConversationId(crypto.randomUUID())
     setViewState('chatting')
+    setIsStreaming(true)
+
+    try {
+      await startConversationStream(formData, streamHandlers)
+    } catch (error) {
+      setChatError(errorMessage(error))
+    } finally {
+      setIsStreaming(false)
+    }
+  }
+
+  const handleSendMessage = async (content: string) => {
+    if (isStreaming) return
+
+    setChatError('')
+    setMessages((prev) => [...prev, { role: 'user', content }])
+    setStreamingContent('')
+    setIsStreaming(true)
+
+    try {
+      await continueConversationStream(content, streamHandlers)
+    } catch (error) {
+      setChatError(errorMessage(error))
+    } finally {
+      setIsStreaming(false)
+    }
+  }
+
+  const resetConversation = () => {
+    setMessages([])
+    setConversationId(null)
+    setStreamingContent('')
+    setChatError('')
+    setIsStreaming(false)
+    setViewState('form')
   }
 
   const currentStepLabel =
     STEPS[Math.min(VIEW_STEP_INDEX[viewState], STEPS.length - 1)].label
+
+  const displayedMessages: ChatMessage[] = isStreaming
+    ? [...messages, { role: 'assistant', content: streamingContent || '正在思考…' }]
+    : messages
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -161,11 +287,32 @@ function App() {
                   questions={questions}
                   values={formData}
                   onChange={handleChange}
-                  onSubmit={handleSubmit}
+                  onSubmit={handleStartConversation}
                 />
               </section>
             )}
           </>
+        ) : viewState === 'chatting' ? (
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            {chatError && (
+              <div className="flex items-start justify-between gap-3 border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs leading-relaxed text-red-600">
+                <span>{friendlyChatError(chatError)}</span>
+                <button
+                  type="button"
+                  onClick={resetConversation}
+                  className="shrink-0 font-medium underline underline-offset-2 hover:text-red-700"
+                >
+                  返回表单重新开始
+                </button>
+              </div>
+            )}
+            <div className="h-[60vh] min-h-[320px]">
+              <MessageList messages={displayedMessages} />
+            </div>
+            <div className="border-t border-slate-200 p-3">
+              <ChatInput onSend={handleSendMessage} loading={isStreaming} />
+            </div>
+          </section>
         ) : (
           <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
             <p className="text-sm font-medium text-slate-600">{currentStepLabel}</p>
