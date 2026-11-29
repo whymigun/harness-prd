@@ -153,6 +153,19 @@ export async function continueConversationStream(
   await postSseStream('/api/conversation/continue-stream', { content }, handlers)
 }
 
+export interface ClarificationStartRequest {
+  requirements_summary: object
+  system_prompt_override: string
+}
+
+/** 开始 V2 澄清对话：结构化需求摘要 + 自定义系统提示；Promise 结束时流式回复已收完。 */
+export async function startClarificationStream(
+  payload: ClarificationStartRequest,
+  handlers: ConversationStreamOptions,
+): Promise<void> {
+  await postSseStream('/api/conversation/start-clarification-stream', payload, handlers)
+}
+
 export interface PrdStreamRequest {
   form_answers: string
   project_summary: string

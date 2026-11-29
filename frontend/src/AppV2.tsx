@@ -1,9 +1,24 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
+import { continueConversationStream, startClarificationStream } from './services/api'
+import type { ChatMessage } from './types'
+
 const PLATFORMS = ['网页应用', '微信小程序', 'App', 'CLI']
 const AUTH_OPTIONS = ['需要登录', '不需要登录']
 const STORAGE_OPTIONS = ['需要数据库', '不需要数据库']
+
+const CLARIFICATION_SYSTEM_PROMPT = `你是 Harness 的澄清对话助手，一位资深产品经理，专注补齐结构化需求摘要。
+
+你的任务只有澄清、补充、确认与纠偏：对照结构化需求摘要，找出缺失、模糊、矛盾或不可验收的部分，通过对话补齐。
+
+规则：
+1. 每次只提 1–3 个关键问题，优先附推荐选项或默认值，降低回答成本。
+2. 绝不生成 PRD 或任何完整文档；不写长篇输出。
+3. 用户回答后先简短确认，再进入下一组问题；已明确的信息不重复询问。
+4. 信息足够时，只提示「可以点击生成 PRD」，不再提出新问题。
+
+全程使用中文。`
 
 const controlBase =
   'w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus:outline-none focus:ring-2'
@@ -333,6 +348,11 @@ export default function AppV2() {
     constraints: false,
   })
   const [showPreview, setShowPreview] = useState(false)
+  const [clarificationMessages, setClarificationMessages] = useState<ChatMessage[]>([])
+  const [clarificationInput, setClarificationInput] = useState('')
+  const [clarificationStreaming, setClarificationStreaming] = useState(false)
+  const [clarificationStarted, setClarificationStarted] = useState(false)
+  const [clarificationError, setClarificationError] = useState<string | null>(null)
 
   const previewJson = useMemo(
     () => JSON.stringify(buildRequirementsSummary(values), null, 2),
@@ -355,8 +375,7 @@ export default function AppV2() {
     })
   }
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault()
+  const collectErrors = (): Partial<Record<keyof StructuredFormValues, string>> => {
     const nextErrors: Partial<Record<keyof StructuredFormValues, string>> = {}
     if (!values.product_name.trim()) nextErrors.product_name = '请填写产品名称'
     if (!values.platform) nextErrors.platform = '请选择平台'
@@ -381,27 +400,102 @@ export default function AppV2() {
     if (overlaps.length > 0) {
       nextErrors.out_of_scope = `与「在范围内」存在相同内容：${overlaps.join('、')}`
     }
+    return nextErrors
+  }
 
+  /** 写入错误状态；返回校验是否通过。未通过时展开出错区域并收起预览。 */
+  const applyErrors = (
+    nextErrors: Partial<Record<keyof StructuredFormValues, string>>,
+  ): boolean => {
     setErrors(nextErrors)
-    if (Object.keys(nextErrors).length > 0) {
-      const productErrorKeys: (keyof StructuredFormValues)[] = [
-        'product_name',
-        'platform',
-        'product_goal',
-        'target_users',
-      ]
-      const featureErrorKeys: (keyof StructuredFormValues)[] = ['mvp_features', 'ui_pages']
-      const errorKeys = Object.keys(nextErrors) as (keyof StructuredFormValues)[]
-      setOpenSections((prev) => ({
-        ...prev,
-        product: prev.product || errorKeys.some((key) => productErrorKeys.includes(key)),
-        features: prev.features || errorKeys.some((key) => featureErrorKeys.includes(key)),
-        constraints: prev.constraints || errorKeys.includes('out_of_scope'),
-      }))
-      setShowPreview(false)
-      return
+    if (Object.keys(nextErrors).length === 0) return true
+    const productErrorKeys: (keyof StructuredFormValues)[] = [
+      'product_name',
+      'platform',
+      'product_goal',
+      'target_users',
+    ]
+    const featureErrorKeys: (keyof StructuredFormValues)[] = ['mvp_features', 'ui_pages']
+    const errorKeys = Object.keys(nextErrors) as (keyof StructuredFormValues)[]
+    setOpenSections((prev) => ({
+      ...prev,
+      product: prev.product || errorKeys.some((key) => productErrorKeys.includes(key)),
+      features: prev.features || errorKeys.some((key) => featureErrorKeys.includes(key)),
+      constraints: prev.constraints || errorKeys.includes('out_of_scope'),
+    }))
+    setShowPreview(false)
+    return false
+  }
+
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    if (applyErrors(collectErrors())) setShowPreview(true)
+  }
+
+  const appendClarificationChunk = (content: string) => {
+    setClarificationMessages((prev) => {
+      const last = prev[prev.length - 1]
+      if (!last || last.role !== 'assistant') return prev
+      return [...prev.slice(0, -1), { ...last, content: last.content + content }]
+    })
+  }
+
+  const finishClarificationStream = () => {
+    setClarificationStreaming(false)
+    setClarificationMessages((prev) => {
+      const last = prev[prev.length - 1]
+      if (last && last.role === 'assistant' && !last.content) return prev.slice(0, -1)
+      return prev
+    })
+  }
+
+  const handleStartClarification = async () => {
+    if (clarificationStreaming) return
+    if (!applyErrors(collectErrors())) return
+    setClarificationError(null)
+    setClarificationStarted(true)
+    setClarificationInput('')
+    setClarificationMessages([{ role: 'assistant', content: '' }])
+    setClarificationStreaming(true)
+    try {
+      await startClarificationStream(
+        {
+          requirements_summary: buildRequirementsSummary(values),
+          system_prompt_override: CLARIFICATION_SYSTEM_PROMPT,
+        },
+        {
+          onChunk: appendClarificationChunk,
+          onError: (message) => setClarificationError(message),
+        },
+      )
+    } catch (err) {
+      setClarificationError(err instanceof Error ? err.message : '澄清对话请求失败')
+    } finally {
+      finishClarificationStream()
     }
-    setShowPreview(true)
+  }
+
+  const handleSendClarification = async () => {
+    const content = clarificationInput.trim()
+    if (!content || clarificationStreaming || !clarificationStarted) return
+    setClarificationInput('')
+    setClarificationError(null)
+    setClarificationMessages((prev) => [
+      ...prev,
+      { role: 'user', content },
+      { role: 'assistant', content: '' },
+    ])
+    setClarificationStreaming(true)
+    try {
+      await continueConversationStream(content, {
+        onChunk: appendClarificationChunk,
+        onError: (message) => setClarificationError(message),
+      })
+    } catch (err) {
+      setClarificationError(err instanceof Error ? err.message : '澄清对话请求失败')
+    } finally {
+      finishClarificationStream()
+    }
   }
 
   return (
@@ -624,6 +718,82 @@ export default function AppV2() {
             </button>
           </div>
         </form>
+
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">澄清对话</h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                AI 基于结构化需求摘要做澄清、补充、确认与纠偏；信息足够时会提示可以生成 PRD。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleStartClarification()}
+              disabled={clarificationStreaming}
+              className="shrink-0 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-700 active:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {clarificationStarted ? '重新开始澄清' : '开始澄清对话'}
+            </button>
+          </div>
+
+          {clarificationError && (
+            <p className="mt-3 text-xs text-red-500">{clarificationError}</p>
+          )}
+
+          {clarificationStarted && (
+            <>
+              <div className="mt-4 max-h-96 space-y-3 overflow-auto">
+                {clarificationMessages.map((message, index) => {
+                  const isUser = message.role === 'user'
+                  const pending =
+                    clarificationStreaming &&
+                    index === clarificationMessages.length - 1 &&
+                    !message.content
+                  return (
+                    <div key={index} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm leading-relaxed ${
+                          isUser
+                            ? 'bg-primary-600 text-white'
+                            : pending
+                              ? 'bg-slate-100 italic text-slate-400'
+                              : 'bg-slate-100 text-slate-800'
+                        }`}
+                      >
+                        {pending ? '正在输入…' : message.content}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="mt-4 flex gap-2">
+                <textarea
+                  id="clarification_input"
+                  rows={2}
+                  value={clarificationInput}
+                  onChange={(e) => setClarificationInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void handleSendClarification()
+                    }
+                  }}
+                  placeholder="回答 AI 的问题或补充信息（Enter 发送，Shift+Enter 换行）"
+                  className={`${controlClass(false)} resize-none`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSendClarification()}
+                  disabled={clarificationStreaming || !clarificationInput.trim()}
+                  className="shrink-0 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-700 active:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  发送
+                </button>
+              </div>
+            </>
+          )}
+        </section>
 
         {showPreview && (
           <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
