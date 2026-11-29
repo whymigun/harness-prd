@@ -1,7 +1,7 @@
 """对话服务：会话状态、模型调用与流式输出。
 
 会话状态存于进程内存（单进程约束，见 spec §16.3）；流式事件为
-{"event": "token" | "done" | "error", "data": {...}}，由 API 层包装为 SSE。
+{"event": "chunk" | "done" | "error", "data": {...}}，由 API 层包装为 SSE。
 """
 
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -141,7 +141,7 @@ class ConversationService:
                 if not text:
                     continue
                 chunks.append(text)
-                yield {"event": "token", "data": {"content": text}}
+                yield {"event": "chunk", "data": {"content": text}}
         except Exception as exc:
             yield {"event": "error", "data": {"message": f"模型调用失败：{exc}"}}
             return
