@@ -11,6 +11,7 @@ from api.schemas import (
     ClarificationStartRequest,
     MessageRequest,
     OptimizeDocumentRequest,
+    PrdFromSummaryStreamRequest,
     PrdStreamRequest,
     PromptsStreamRequest,
     SyncSummaryRequest,
@@ -105,6 +106,18 @@ async def generate_prd_stream(payload: PrdStreamRequest) -> StreamingResponse:
         project_summary=payload.project_summary,
         conversation_summary=payload.conversation_summary,
         supplementary_requirements=payload.supplementary_requirements,
+    )
+    return _sse_response(_document_event_stream(chunks))
+
+
+@router.post("/generate-prd-from-summary-stream")
+async def generate_prd_from_summary_stream(
+    payload: PrdFromSummaryStreamRequest,
+) -> StreamingResponse:
+    """基于结构化需求摘要（+ 可选对话历史）流式生成 PRD（chunk / done / error）。"""
+    chunks = document_service.generate_prd_from_summary_stream(
+        requirements_summary=payload.requirements_summary,
+        conversation_history=[message.model_dump() for message in payload.conversation_history],
     )
     return _sse_response(_document_event_stream(chunks))
 

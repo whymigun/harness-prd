@@ -39,6 +39,13 @@ class ApiDocsRagRequest(BaseModel):
     conversation_history: list[ChatMessage] = Field(default_factory=list)
 
 
+class PrdFromSummaryStreamRequest(BaseModel):
+    """PRD 流式生成请求（结构化需求摘要 + 可选对话历史）。"""
+
+    requirements_summary: dict[str, Any]
+    conversation_history: list[ChatMessage] = Field(default_factory=list)
+
+
 class PrdStreamRequest(BaseModel):
     """PRD 流式生成请求。"""
 

@@ -37,6 +37,7 @@ _EMPTY_SUPPLEMENTARY_REQUIREMENTS = "（无补充要求）"
 _DOCUMENT_REQUEST = "请按系统提示中的输入与模板，直接输出完整文档正文。"
 _OPTIMIZE_REQUEST = "请按【修改指令】修改【文档原文】，直接输出修改后的完整文档正文。"
 _SYNC_SUMMARY_REQUEST = "请按系统提示中的规则，直接输出回填后的完整 JSON 对象。"
+_PRD_FROM_SUMMARY_REQUEST = "请按系统提示中的输入与模板，直接输出完整 PRD 文档正文。"
 
 
 def _load_skill_artifact(name: str) -> str:
@@ -355,6 +356,52 @@ async def _astream_text(system_prompt: str, user_prompt: str) -> AsyncIterator[s
             yield chunk.content
 
 
+def _format_conversation_history(messages: Sequence[Mapping[str, str]]) -> str:
+    """把对话历史格式化为「用户：/AI：」逐条文本；为空时返回占位说明。"""
+    return (
+        "\n\n".join(
+            f"{_ROLE_LABELS.get(message.get('role', ''), message.get('role', ''))}："
+            f"{message.get('content', '')}"
+            for message in messages
+        )
+        or "（无）"
+    )
+
+
+def _build_prd_from_summary_prompt(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]] = (),
+) -> str:
+    """按 skill 包（生成指令 + PRD 模板 + 写作规则）拼装「摘要直出 PRD」系统提示词。"""
+    summary_text = json.dumps(dict(requirements_summary), ensure_ascii=False, indent=2)
+    return "\n\n".join(
+        [
+            _load_skill_artifact("instructions.md"),
+            "## references/prd-template.md\n\n"
+            + _load_skill_artifact("references/prd-template.md"),
+            "## references/writing-rules.md\n\n"
+            + _load_skill_artifact("references/writing-rules.md"),
+            "# 本次生成输入\n\n"
+            "【结构化需求摘要】（JSON，唯一事实来源；已完成字段校验，直接按模板渲染，"
+            "不要再次校验或索要 schema）\n\n"
+            f"```json\n{summary_text}\n```\n\n"
+            "【对话历史】（仅补充摘要未覆盖的已确认细节；与摘要冲突时以摘要为准；为空则忽略）\n\n"
+            f"{_format_conversation_history(conversation_history)}",
+            "# 生成约束\n\n"
+            "1. 仅使用【结构化需求摘要】与【对话历史】中用户明确提供的信息；"
+            "不引入其他来源，不把行业惯例当作用户决定。\n"
+            "2. 不编造：不虚构功能、页面、客户、数据、指标、预算、合规要求、上线时间等业务事实，"
+            "不添加用户未要求的内容。\n"
+            "3. 缺失信息（含摘要中为空或未提供的字段）一律在该处标注「待确认」，"
+            "写明缺失内容与影响的章节；只陈述缺失，不附加推荐选型、默认数值或行业惯例。\n"
+            "4. 摘要字段缺失不阻断生成：仍按模板输出完整章节，缺失处写「待确认」，"
+            "不停止、不索要补充信息。\n"
+            "5. 「待确认」是缺失信息的唯一标注，不使用「假设」「建议」等措辞，"
+            "也不给出用户未确认的默认值。",
+        ]
+    )
+
+
 async def generate_prd_stream(
     form_answers: str,
     project_summary: str,
@@ -369,6 +416,16 @@ async def generate_prd_stream(
         supplementary_requirements=supplementary_requirements,
     )
     async for delta in _astream_text(prompt, _DOCUMENT_REQUEST):
+        yield delta
+
+
+async def generate_prd_from_summary_stream(
+    requirements_summary: Mapping[str, Any],
+    conversation_history: Sequence[Mapping[str, str]] = (),
+) -> AsyncIterator[str]:
+    """基于结构化需求摘要（+ 可选对话历史）流式生成 PRD，缺失信息标注「待确认」。"""
+    prompt = _build_prd_from_summary_prompt(requirements_summary, conversation_history)
+    async for delta in _astream_text(prompt, _PRD_FROM_SUMMARY_REQUEST):
         yield delta
 
 
