@@ -127,6 +127,22 @@
       "type": "select",
       "options": ["本地 / 单机运行", "自有云服务器部署", "Serverless / 托管平台", "Docker 容器化", "暂不确定"],
       "required": false
+    },
+    {
+      "id": "main_flow",
+      "label": "核心流程",
+      "question": "用户使用产品的主要流程是怎样的？",
+      "description": "按步骤描述关键路径（如“打开项目 → 填写表单 → 对话补全 → 生成文档”）；留空由 AI 按核心功能推断。",
+      "type": "textarea",
+      "required": false
+    },
+    {
+      "id": "out_of_scope",
+      "label": "边界与不做的事",
+      "question": "本期明确不做哪些内容？",
+      "description": "列出明确排除的功能（如“不做支付、不做多端同步”），用于限定 MVP 范围；留空由 AI 结合对话判断。",
+      "type": "textarea",
+      "required": false
     }
   ]
 }
