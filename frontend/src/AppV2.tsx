@@ -62,15 +62,27 @@ const INITIAL_VALUES: StructuredFormValues = {
   out_of_scope: '',
 }
 
+export interface MvpFeature {
+  name: string
+  description: string
+  user_value: string
+}
+
+export interface UiPage {
+  name: string
+  modules: string[]
+  notes: string
+}
+
 /** 字段名与 skills/prd-generator/references/field-schema.json 对齐；schema 未覆盖的录入项归入 technical_constraints 与扩展键。 */
-export interface StructuredFormPayload {
+export interface RequirementsSummary {
   product_name: string
   product_goal: string
   target_users: string[]
   platform: string
-  mvp_features: { name: string; description: string; value: string }[]
+  mvp_features: MvpFeature[]
   v2_features: string[]
-  ui_pages: { name: string; modules: string[]; note: string }[]
+  ui_pages: UiPage[]
   technical_constraints: {
     auth: string
     storage: string
@@ -84,7 +96,8 @@ export interface StructuredFormPayload {
   scope: { in_scope: string; out_of_scope: string }
 }
 
-function splitLines(value: string): string[] {
+/** 多行文本按 \n 分割为列表，去空白行。 */
+function parseList(value: string): string[] {
   return value
     .split('\n')
     .map((line) => line.trim())
@@ -95,64 +108,39 @@ function splitCells(line: string): string[] {
   return line.split('｜').map((cell) => cell.trim())
 }
 
-function parseMvpFeatures(value: string) {
-  return splitLines(value).map((line) => {
-    const [name = '', description = '', valueText = ''] = splitCells(line)
-    return { name, description, value: valueText }
+/** MVP 功能：每行「功能名｜描述｜用户价值」。 */
+function parseMvpFeatures(value: string): MvpFeature[] {
+  return parseList(value).map((line) => {
+    const [name = '', description = '', userValue = ''] = splitCells(line)
+    return { name, description, user_value: userValue }
   })
 }
 
-function parseUiPages(value: string) {
-  return splitLines(value).map((line) => {
-    const [name = '', modules = '', note = ''] = splitCells(line)
+/** 页面结构：每行「页面名｜模块1,模块2｜备注」。 */
+function parsePages(value: string): UiPage[] {
+  return parseList(value).map((line) => {
+    const [name = '', modules = '', notes = ''] = splitCells(line)
     return {
       name,
       modules: modules
         .split(',')
         .map((module) => module.trim())
         .filter(Boolean),
-      note,
+      notes,
     }
   })
 }
 
-/** 返回不符合单行格式的从 1 开始的行号（仅统计非空行）。 */
-function findInvalidLineNumbers(
-  value: string,
-  validate: (cells: string[]) => boolean,
-): number[] {
-  const invalid: number[] = []
-  splitLines(value).forEach((line, index) => {
-    if (!validate(splitCells(line))) invalid.push(index + 1)
-  })
-  return invalid
-}
-
-const isValidFeatureLine = (cells: string[]): boolean =>
-  cells.length >= 2 && Boolean(cells[0]) && Boolean(cells[1])
-
-const isValidPageLine = (cells: string[]): boolean =>
-  cells.length >= 2 &&
-  Boolean(cells[0]) &&
-  cells[1]
-    .split(',')
-    .some((module) => module.trim().length > 0)
-
-/** 「不在范围内」与「在范围内」重复的条目。 */
-function findScopeOverlap(inScope: string, outOfScope: string): string[] {
-  const inLines = new Set(splitLines(inScope))
-  return [...new Set(splitLines(outOfScope).filter((line) => inLines.has(line)))]
-}
-
-function buildPayload(values: StructuredFormValues): StructuredFormPayload {
+/** 表单值 → 与 field-schema.json 对齐的完整结构化摘要。 */
+function buildRequirementsSummary(values: StructuredFormValues): RequirementsSummary {
   return {
     product_name: values.product_name.trim(),
     product_goal: values.product_goal.trim(),
-    target_users: splitLines(values.target_users),
+    target_users: parseList(values.target_users),
     platform: values.platform,
     mvp_features: parseMvpFeatures(values.mvp_features),
-    v2_features: splitLines(values.v2_features),
-    ui_pages: parseUiPages(values.ui_pages),
+    v2_features: parseList(values.v2_features),
+    ui_pages: parsePages(values.ui_pages),
     technical_constraints: {
       auth: values.auth,
       storage: values.storage,
@@ -172,6 +160,34 @@ function buildPayload(values: StructuredFormValues): StructuredFormPayload {
       out_of_scope: values.out_of_scope.trim(),
     },
   }
+}
+
+/** 返回不符合单行格式的从 1 开始的行号（仅统计非空行）。 */
+function findInvalidLineNumbers(
+  value: string,
+  validate: (cells: string[]) => boolean,
+): number[] {
+  const invalid: number[] = []
+  parseList(value).forEach((line, index) => {
+    if (!validate(splitCells(line))) invalid.push(index + 1)
+  })
+  return invalid
+}
+
+const isValidFeatureLine = (cells: string[]): boolean =>
+  cells.length >= 2 && Boolean(cells[0]) && Boolean(cells[1])
+
+const isValidPageLine = (cells: string[]): boolean =>
+  cells.length >= 2 &&
+  Boolean(cells[0]) &&
+  cells[1]
+    .split(',')
+    .some((module) => module.trim().length > 0)
+
+/** 「不在范围内」与「在范围内」重复的条目。 */
+function findScopeOverlap(inScope: string, outOfScope: string): string[] {
+  const inLines = new Set(parseList(inScope))
+  return [...new Set(parseList(outOfScope).filter((line) => inLines.has(line)))]
 }
 
 interface TextFieldProps {
@@ -319,7 +335,7 @@ export default function AppV2() {
   const [showPreview, setShowPreview] = useState(false)
 
   const previewJson = useMemo(
-    () => JSON.stringify(buildPayload(values), null, 2),
+    () => JSON.stringify(buildRequirementsSummary(values), null, 2),
     [values],
   )
 
