@@ -13,8 +13,10 @@ export interface QuestionsConfig {
   advanced_questions: QuestionConfig[]
 }
 
+export type ChatRole = 'system' | 'user' | 'assistant'
+
 export interface ChatMessage {
-  role: 'user' | 'assistant'
+  role: ChatRole
   content: string
 }
 
